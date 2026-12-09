@@ -59,17 +59,33 @@
   COLORS.SD = COLORS.LAC;
   COLORS.STL = COLORS.LA;
 
+  const college = new Map();
+  function registerCollege(teams) {
+    for (const team of teams) college.set(team.id, team);
+  }
+  function abbreviation(id) {
+    return college.get(id)?.abbreviation || id;
+  }
+  function shortName(id) {
+    return college.get(id)?.shortName || teamName(id);
+  }
   function teamName(abbr) {
     const t = TEAMS[abbr];
-    return t ? `${t[0]} ${t[1]}` : abbr;
+    return t ? `${t[0]} ${t[1]}` : college.get(abbr)?.name || abbr;
   }
   function nickname(abbr) {
     const t = TEAMS[abbr];
-    return t ? t[1] : abbr;
+    return t ? t[1] : college.get(abbr)?.nickname || teamName(abbr);
   }
   function aliases(abbr) {
     const t = TEAMS[abbr];
     return t ? [t[1], ...(t[2] || [])] : [abbr];
   }
-  return { TEAMS, COLORS, teamName, nickname, aliases };
+  function matchesSearch(id, query) {
+    const team = college.get(id);
+    const fold = (text) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z0-9]/g, '');
+    const terms = [teamName(id), abbreviation(id), ...(team ? [team.division, team.conference, ...(team.aliases || [])] : aliases(id))];
+    return query.trim().split(/\s+/).every(word => terms.some(term => term && fold(term).includes(fold(word))));
+  }
+  return { TEAMS, COLORS, registerCollege, abbreviation, shortName, teamName, nickname, aliases, matchesSearch };
 });

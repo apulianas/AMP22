@@ -131,15 +131,16 @@
   }
 
   function columns(report) {
+    const college = report.plays.some(p => p.gameId?.startsWith('cfb-'));
     return [
       { key: 'order', label: 'Clip number', get: (_p, i) => i + 1 },
       { key: 'game', label: 'Game', get: () => report.matchup },
-      { key: 'gameId', label: 'nflverse game ID', get: (p) => p.gameId },
+      { key: 'gameId', label: college ? 'Game ID' : 'nflverse game ID', get: (p) => p.gameId },
       { key: 'playId', label: 'Game play ID', get: (p) => p.playId },
       { key: 'quarter', label: 'Quarter', get: (p) => p.qtr },
       { key: 'clock', label: 'Game clock', get: (p) => p.time },
-      { key: 'offense', label: 'Offense', get: (p) => p.posteam },
-      { key: 'defteam', label: 'Defense', get: (p) => p.defteam },
+      { key: 'offense', label: 'Offense', get: (p) => teams.abbreviation(p.posteam) },
+      { key: 'defteam', label: 'Defense', get: (p) => teams.abbreviation(p.defteam) },
       { key: 'type', label: 'Play type', get: (p) => p.playType },
       { key: 'down', label: 'Down', get: (p) => p.down },
       { key: 'distance', label: 'Yards to go', get: (p) => p.ydstogo },
@@ -148,6 +149,8 @@
       { key: 'result', label: 'Result', get: (p) => P.overlaySummary(p) },
       { key: 'description', label: 'Description', get: (p) => p.desc },
       ...advancedFields(report),
+      ...(college && report.includeAdvanced && report.fields.includes('epa') ?
+        [{ key: 'wpa', label: 'WPA (percentage points)', get: (p) => Number.isFinite(p.wpa) ? 100 * p.wpa : null }] : []),
     ];
   }
 
@@ -219,7 +222,7 @@
         `<div><dt>${esc(f.label)}</dt><dd>${esc(display(f.get(p))) || '<span class="missing">Not available</span>'}</dd></div>`).join('')}</dl>` : '';
       return `<article style="border-left-color:${color}">
         <div class="play-heading"><span class="number">${String(i + 1).padStart(2, '0')}</span>
-          <div><h2>${esc(P.clockLabel(p))}</h2><p>${esc(p.posteam)} offense <span>/</span> ${esc(p.defteam)} defense</p></div>
+          <div><h2>${esc(P.clockLabel(p))}</h2><p>${esc(teams.abbreviation(p.posteam))} offense <span>/</span> ${esc(teams.abbreviation(p.defteam))} defense</p></div>
           <div class="situation"><strong>${esc(P.downDistance(p)) || esc(p.playType.replace(/_/g, ' '))}</strong><span>${esc(p.yrdln)}</span></div>${headshot}</div>
         <h3>${esc(P.overlaySummary(p))}</h3>
         ${badges.length ? `<div class="badges">${badges.map((b) => `<span>${esc(b)}</span>`).join('')}</div>` : ''}

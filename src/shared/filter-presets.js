@@ -7,7 +7,7 @@
 
   const CHOICES = ['down', 'player', 'offPersonnel', 'defPackage', 'qbLocation', 'formation',
     'backfield', 'box', 'rushers', 'blitzers', 'motion', 'playAction', 'rpo', 'screen', 'noHuddle', 'coverage', 'manZone',
-    'blitz', 'pressure', 'boxCategory', 'defPersonnelGroup'];
+    'blitz', 'pressure', 'boxCategory', 'defPersonnelGroup', 'redZone', 'epaDirection', 'wpaDirection'];
   const RANGES = ['airMin', 'airMax', 'yardsMin', 'yardsMax', 'distMin', 'distMax'];
   const RESULTS = ['', 'key', 'negative', 'sack', 'incomplete', 'turnover', 'score', 'big', 'firstdown', 'penalty'];
 

@@ -24,6 +24,9 @@ const S = {
   settings: null,
   keymap: new Map(),
   games: [],
+  league: 'nfl',
+  collegeTeams: [],
+  collegeSeasons: [],
   sel: { season: null, team: null, week: null, gameId: null },
   game: null, // schedule row
   gameData: {}, // persisted film paths and per-format/team corrections
@@ -65,8 +68,12 @@ let highlightEditor = null;
 let statusToastTimer = null;
 
 function persistLastSelection() {
-  try { localStorage.setItem('amp22.lastSelection', JSON.stringify(S.sel)); }
+  try { localStorage.setItem(selectionKey(S.league), JSON.stringify(S.sel)); }
   catch (error) { setStatus(`Game selection could not be saved: ${error.message}`, true); }
+}
+
+function selectionKey(league) {
+  return league === 'college' ? 'amp22.lastSelection.college' : 'amp22.lastSelection';
 }
 
 function renderAlignmentTimeline() {
@@ -125,7 +132,7 @@ function renderCommandResults(query = '') {
     ['Keyboard shortcuts', 'View and remap shortcuts', 'help'],
   ].filter(([label, hint]) => `${label} ${hint}`.toLowerCase().includes(q));
   const games = teamGames(S.sel.season, S.sel.team).map((game) =>
-    ({ label: gameLabel(game, S.sel.team), hint: `${game.season} ${S.sel.team}`, kind: 'game', value: game.gameId }))
+    ({ label: gameLabel(game, S.sel.team), hint: `${game.season} ${A22.teams.teamName(S.sel.team)}`, kind: 'game', value: game.gameId }))
     .filter(item => `${item.label} ${item.hint}`.toLowerCase().includes(q))
     .map(item => `<li role="option" tabindex="-1" data-command-kind="game" data-command-value="${esc(item.value)}"><strong>${esc(item.label)}</strong><span class="muted">${esc(item.hint)}</span></li>`);
   $('command-results').innerHTML = actions.map(([label, hint, value]) =>
@@ -281,7 +288,7 @@ function analysisFilterDescription() {
   const f = S.filter;
   const active = [];
   if (f.type !== 'all') active.push(`Type: ${f.type}`);
-  if (f.offense) active.push(`Offense: ${f.offense}`);
+  if (f.offense) active.push(`Offense: ${A22.teams.abbreviation(f.offense)}`);
   if (f.qtr) active.push(`Quarter: ${f.qtr}`);
   if (f.result) active.push(`Result: ${f.result}`);
   if (f.text) active.push(`Search: ${f.text}`);
@@ -290,7 +297,7 @@ function analysisFilterDescription() {
     if (f[`${key}Max`] != null) active.push(`${label} <= ${f[`${key}Max`]}`);
   }
   for (const [key, value] of Object.entries(f.choices)) {
-    if (value && (!Array.isArray(value) || value.length)) active.push(`${ADV_CHOICES.find((x) => x.key === key)?.label || key}: ${Array.isArray(value) ? value.join(' + ') : value}`);
+    if (Array.isArray(value) ? value.length : value) active.push(advancedChoiceLabel(key, value));
   }
   return active.join('; ') || 'None';
 }
@@ -387,80 +394,177 @@ function fillSelect(el, options, value) {
 }
 
 function seasonsList() {
+  if (S.league === 'college') return S.collegeSeasons;
   return [...new Set(S.games.map((g) => g.season))].sort((a, b) => b - a);
 }
 function teamsList(season) {
+  if (S.league === 'college') return S.collegeTeams.filter(t => ['fbs', 'fcs'].includes(t.division)).map(t => t.id);
   const s = new Set();
   S.games.forEach((g) => { if (g.season === season) { s.add(g.homeTeam); s.add(g.awayTeam); } });
   return [...s].sort();
 }
 function teamGames(season, team) {
-  return S.games.filter((g) => g.season === season && (g.homeTeam === team || g.awayTeam === team)).sort((a, b) => a.week - b.week);
+  const games = S.games.filter((g) => g.season === season && (g.homeTeam === team || g.awayTeam === team));
+  return S.league === 'college' ? games : games.sort((a, b) => a.week - b.week);
 }
-function gameLabel(g, team) {
+function gameLabel(g, team, compact = false) {
   const home = g.homeTeam === team;
   const opp = home ? g.awayTeam : g.homeTeam;
   const names = { WC: 'Wild Card', DIV: 'Divisional', CON: 'Conference', SB: 'Super Bowl' };
-  const wk = g.gameType && g.gameType !== 'REG' ? names[g.gameType] || g.gameType : `Week ${g.week}`;
+  const wk = g.gameType === 'POST' ? `Postseason ${g.gameday.slice(0, 10)}` :
+    g.gameType && g.gameType !== 'REG' ? names[g.gameType] || g.gameType : `Week ${g.week}`;
   let res = '';
   if (g.homeScore != null && g.awayScore != null) {
     const us = home ? g.homeScore : g.awayScore;
     const them = home ? g.awayScore : g.homeScore;
     res = ` (${us > them ? 'W' : us < them ? 'L' : 'T'} ${us}-${them})`;
   }
-  return `${wk} ${home ? 'vs' : '@'} ${opp}${res}`;
+  const opponent = g.gameId?.startsWith('cfb-') ? (compact ? A22.teams.shortName(opp) : A22.teams.teamName(opp)) : opp;
+  return `${wk} ${home || g.neutralSite ? 'vs' : '@'} ${opponent}${res}`;
+}
+
+function matchupLabel(g) {
+  const a = A22.teams.abbreviation;
+  return `${a(g.awayTeam)} ${g.neutralSite ? 'vs' : 'at'} ${a(g.homeTeam)} · ${g.season} · ${g.gameType === 'POST' ? 'Postseason' : `Week ${g.week}`}`;
+}
+
+let scheduleBusy = false;
+let collegeScheduleWarning = '';
+let teamOptions = [];
+let activeTeamOption = -1;
+
+function setTeamOption(index) {
+  activeTeamOption = index;
+  const active = $('team-options').children[index];
+  for (const option of $('team-options').children) option.classList.toggle('active', option === active);
+  if (active) {
+    $('team-search').setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
+  } else $('team-search').removeAttribute('aria-activedescendant');
+}
+
+function renderTeamOptions(useSelection = false) {
+  const { teamName, matchesSearch, abbreviation } = A22.teams;
+  const conferences = new Map(S.collegeTeams.map(t => [t.id, [t.division?.toUpperCase(), t.conference].filter(Boolean).join(' · ')]));
+  const query = $('team-search').value;
+  teamOptions = teamsList(S.sel.season).filter(id => matchesSearch(id, query));
+  $('team-options').innerHTML = teamOptions.map((id, i) => {
+    const meta = [abbreviation(id), conferences.get(id)].filter(Boolean).join(' · ');
+    return `<div id="team-option-${i}" class="team-option" role="option" aria-selected="${id === S.sel.team}" data-team-index="${i}">` +
+      `${esc(teamName(id))}<small>${esc(meta)}</small></div>`;
+  }).join('');
+  $('team-empty').hidden = !!teamOptions.length;
+  const current = useSelection ? teamOptions.indexOf(S.sel.team) : -1;
+  setTeamOption(teamOptions.length ? Math.max(current, 0) : -1);
+}
+
+function toggleTeamPicker(open, focus = false) {
+  $('team-menu').hidden = !open;
+  $('sel-team').setAttribute('aria-expanded', String(open));
+  $('team-search').setAttribute('aria-expanded', String(open));
+  if (open) {
+    $('team-search').value = '';
+    renderTeamOptions(true);
+    $('team-search').focus();
+  } else {
+    $('team-search').removeAttribute('aria-activedescendant');
+    if (focus) $('sel-team').focus();
+  }
+}
+
+function chooseTeam(index) {
+  const team = teamOptions[index];
+  if (!team) return;
+  toggleTeamPicker(false, true);
+  if (team !== S.sel.team) onSelectorChange('team', team);
 }
 
 function renderSelectors() {
+  $('sel-league').value = S.league;
   fillSelect($('sel-season'), seasonsList().map((y) => ({ value: y, label: y })), S.sel.season);
-  fillSelect($('sel-team'), teamsList(S.sel.season).map((t) => ({ value: t, label: `${t} – ${A22.teams.nickname(t)}` })), S.sel.team);
+  const team = S.sel.team;
+  const fullName = team ? A22.teams.teamName(team) : 'Choose team';
+  $('sel-team').textContent = !team ? fullName : S.league === 'college' ? A22.teams.shortName(team) : `${team} – ${A22.teams.nickname(team)}`;
+  $('sel-team').title = `Team: ${fullName}`;
+  $('sel-team').setAttribute('aria-label', $('sel-team').title);
   const tg = teamGames(S.sel.season, S.sel.team);
-  fillSelect($('sel-week'), tg.map((g) => ({ value: g.gameId, label: gameLabel(g, S.sel.team) })), S.sel.gameId);
+  fillSelect($('sel-week'), tg.map((g) => ({ value: g.gameId, label: gameLabel(g, team, true) })), S.sel.gameId);
+  const current = tg.find(g => g.gameId === S.sel.gameId);
+  $('sel-week').title = current ? gameLabel(current, team) : 'Game';
+  $('sel-team').disabled = scheduleBusy || !S.sel.team;
+  $('sel-season').disabled = scheduleBusy || !S.games.length;
+  $('sel-week').disabled = scheduleBusy || !tg.length;
 }
 
-function onSelectorChange(which) {
+async function onSelectorChange(which, team = S.sel.team) {
   const season = Number($('sel-season').value);
-  let team = $('sel-team').value;
+  if (which === 'season' && S.league === 'college') {
+    if (await loadSchedule(false, { season })) await loadGame();
+    return;
+  }
   let gameId = $('sel-week').value;
   if (which === 'season' || which === 'team') {
     if (!teamsList(season).includes(team)) team = teamsList(season)[0];
     const tg = teamGames(season, team);
     const prevWeek = S.game ? S.game.week : null;
-    const g = tg.find((x) => x.week === prevWeek) || tg[tg.length - 1];
+    const g = S.league === 'college'
+      ? tg.find(x => x.gameday.slice(0, 10) === S.game?.gameday.slice(0, 10)) || tg.findLast(x => x.completed) || tg[0]
+      : tg.find((x) => x.week === prevWeek) || tg[tg.length - 1];
     gameId = g ? g.gameId : null;
   }
   S.sel = { season, team, gameId };
   persistLastSelection();
   renderSelectors();
-  document.activeElement.blur();
-  loadGame();
+  if (which !== 'team') document.activeElement.blur();
+  await loadGame();
 }
 
-async function loadSchedule(force) {
-  setStatus('Loading schedule…');
+async function loadSchedule(force, { league = S.league, season } = {}) {
+  if (scheduleBusy) return false;
+  scheduleBusy = true;
+  toggleTeamPicker(false);
+  for (const id of ['sel-league', 'sel-season', 'sel-team', 'sel-week', 'btn-refresh']) $(id).disabled = true;
+  const switching = league !== S.league;
+  setStatus(`Loading ${league === 'college' ? 'college' : 'NFL'} schedule…`);
   try {
-    const r = await window.api.getSchedule({ force });
+    let selection = !switching && S.sel.gameId ? S.sel : null;
+    if (!selection) {
+      try { selection = JSON.parse(localStorage.getItem(selectionKey(league)) || 'null'); }
+      catch (error) { setStatus(`Last-game preference could not be loaded: ${error.message}`, true); }
+    }
+    const r = await window.api.getSchedule({ force, league,
+      season: league === 'college' ? season ?? (selection?.season || undefined) : undefined, team: selection?.team });
+    const game = selection && r.games.find(item => item.gameId === selection.gameId &&
+      item.season === Number(selection.season) && [item.homeTeam, item.awayTeam].includes(selection.team) &&
+      (league === 'nfl' || r.collegeTeams.some(t => ['fbs', 'fcs'].includes(t.division) && t.id === selection.team)));
     S.games = r.games;
-    if (!S.sel.gameId) {
-      try {
-        const saved = JSON.parse(localStorage.getItem('amp22.lastSelection') || 'null');
-        const game = saved && S.games.find((item) => item.gameId === saved.gameId &&
-          item.season === Number(saved.season) && [item.homeTeam, item.awayTeam].includes(saved.team));
-        if (game) S.sel = { season: game.season, team: saved.team, week: game.week, gameId: game.gameId };
-        else S.sel = { ...r.defaultSelection };
-      } catch (error) {
-        setStatus(`Last-game preference could not be loaded: ${error.message}`, true);
-        S.sel = { ...r.defaultSelection };
-      }
-      persistLastSelection();
+    S.collegeTeams = r.collegeTeams || [];
+    S.collegeSeasons = r.seasons || [];
+    collegeScheduleWarning = league === 'college' ? r.warning || '' : '';
+    if (r.collegeTeams) A22.teams.registerCollege(r.collegeTeams);
+    S.sel = game ? { season: game.season, team: selection.team, week: game.week, gameId: game.gameId } : { ...r.defaultSelection };
+    S.league = league;
+    if (switching) {
+      S.filter = PRESETS.emptyFilter();
+      S.appliedPreset = null;
+      analysisFilterSource = null;
+      analysisSelectionMatches = null;
     }
     setStatus(S.mode === 'analysis' ? '' : r.warning || '', false);
-    renderSelectors();
+    persistLastSelection();
+    try { localStorage.setItem('amp22.league', league); }
+    catch (error) { setStatus(`League preference could not be saved: ${error.message}`, true); }
     return true;
   } catch (e) {
-    setStatus(e.message, true);
-    showMessage(`Couldn't load the NFL schedule (${esc(e.message)}).<br>You can still open a film with <b>Choose film…</b>.`);
+    const message = `Couldn't load the ${league === 'college' ? 'college' : 'NFL'} schedule (${e.message}).`;
+    setStatus(message, true);
+    if (!S.games.length) showMessage(`${esc(message)}<br>You can still open a film with <b>Choose film…</b>.`);
     return false;
+  } finally {
+    scheduleBusy = false;
+    $('sel-league').disabled = false;
+    $('btn-refresh').disabled = false;
+    renderSelectors();
   }
 }
 
@@ -511,7 +615,7 @@ async function loadGame(force, { preserveFilters = false, preservePlay = false }
       if (S.sel.gameId !== gameId || S.sel.team !== team || revision !== S.filmRevision) return;
       S.plays = r.plays;
       S.participationWarning = r.warning || '';
-      setStatus(S.mode === 'analysis' ? '' : r.warning || '', false);
+      setStatus([collegeScheduleWarning, S.mode === 'analysis' ? '' : r.warning].filter(Boolean).join(' · '), false);
     } catch (e) {
       if (revision !== S.filmRevision) return;
       S.participationWarning = e.message;
@@ -524,7 +628,7 @@ async function loadGame(force, { preserveFilters = false, preservePlay = false }
   syncFilterControls();
 
   if (S.mode === 'analysis') {
-    S.curPlay = playId != null ? S.plays.findIndex((play) => play.playId === playId) : -1;
+    S.curPlay = playId != null ? S.plays.findIndex((play) => String(play.playId) === String(playId)) : -1;
     realign();
     renderList();
     renderInfo();
@@ -535,7 +639,7 @@ async function loadGame(force, { preserveFilters = false, preservePlay = false }
     return;
   }
   let filmPath = S.gameData.filmPath;
-  if (!filmPath && S.game) {
+  if (!filmPath && S.game && S.league === 'nfl') {
     const s = await window.api.suggestFilm({ week: S.game.week, opponent: opp, season: S.game.season, team: S.sel.team });
     if (revision !== S.filmRevision) return;
     S.suggestedFilms = s.ranked || [];
@@ -549,7 +653,9 @@ async function loadGame(force, { preserveFilters = false, preservePlay = false }
   if (filmPath) await openFilm(filmPath);
   else {
     closeFilm();
-    showMessage('Choose an All-22 file containing both sideline and end zone angles.<br><span class="muted">Drop a video here, choose a file, or set a film folder to see suggestions.</span>');
+    const hint = S.league === 'college' ? 'Drop a video here or choose a film file for this game.' :
+      'Drop a video here, choose a file, or set a film folder to see suggestions.';
+    showMessage(`Choose an All-22 file containing both sideline and end zone angles.<br><span class="muted">${hint}</span>`);
   }
   selectFirstLinked({ playId });
 }
@@ -571,7 +677,7 @@ function derivePlays(list = S.plays) {
     p.box = P.boxScore(p);
     const players = [...(p.onField?.offense || []), ...(p.onField?.defense || [])];
     const annotation = S.gameData.playAnnotations?.[p.playId];
-    p.searchText = `${p.desc} ${p.posteam} ${P.downDistance(p)} ${p.key.join(' ')} ${p.neg.join(' ')} ${p.cat} ${ADV.tags(p).join(' ')} ${players.map((x) => `${x.name} ${x.position} ${x.number}`).join(' ')} ${annotation?.note || ''} ${(annotation?.tags || []).join(' ')}`.toLowerCase();
+    p.searchText = `${p.desc} ${A22.teams.abbreviation(p.posteam)} ${P.downDistance(p)} ${p.key.join(' ')} ${p.neg.join(' ')} ${p.cat} ${ADV.tags(p).join(' ')} ${players.map((x) => `${x.name} ${x.position} ${x.number}`).join(' ')} ${annotation?.note || ''} ${(annotation?.tags || []).join(' ')}`.toLowerCase();
   }
 }
 
@@ -650,11 +756,12 @@ function renderFilmSetup() {
 function renderFilmControls() {
   const split = isSplitFilm();
   $('film-format').value = split ? 'split' : 'single';
-  $('btn-film').textContent = split ? `Choose ${S.sel.team} offense…` : 'Choose film…';
-  $('btn-film').title = split ? `Both angles of ${S.sel.team}'s offensive plays` : 'Choose the A22 film file for this game';
+  const teamLabel = A22.teams.abbreviation(S.sel.team);
+  $('btn-film').textContent = split ? `Choose ${teamLabel} offense…` : 'Choose film…';
+  $('btn-film').title = split ? `Both angles of ${teamLabel}'s offensive plays` : 'Choose the A22 film file for this game';
   $('btn-defense-film').hidden = !split;
-  $('btn-defense-film').textContent = `Choose ${S.sel.team} defense…`;
-  $('btn-defense-film').title = `Both angles of ${S.sel.team}'s defensive plays`;
+  $('btn-defense-film').textContent = `Choose ${teamLabel} defense…`;
+  $('btn-defense-film').title = `Both angles of ${teamLabel}'s defensive plays`;
   $('btn-special-film').hidden = !split;
   $('btn-special-film').title = 'Both angles of the game’s special-teams plays (kicks and returns)';
   renderFilmSetup();
@@ -674,7 +781,7 @@ function rebuildSplitPairs() {
 function selectFirstLinked({ playId = null } = {}) {
   realign();
   renderList();
-  const preferred = playId != null ? S.plays.findIndex((play) => play.playId === playId) : -1;
+  const preferred = playId != null ? S.plays.findIndex((play) => String(play.playId) === String(playId)) : -1;
   const first = preferred >= 0 ? preferred : S.visible.find((i) => S.mapping[i] != null);
   if (first != null) selectPlay(first, { autoplay: false });
   else renderInfo();
@@ -699,7 +806,7 @@ async function openSplitFilms({ playId = null } = {}) {
   }
   S.film = S.splitFilms.offense || S.splitFilms.defense || S.splitFilms.special || null;
   $('film-name').textContent = ['offense', 'defense', 'special'].map((role) =>
-    `${role === 'special' ? 'Special teams' : `${S.sel.team} ${role}`}: ${paths[role] ? paths[role].split(/[\\/]/).pop() : 'not selected'}`).join(' · ');
+    `${role === 'special' ? 'Special teams' : `${A22.teams.abbreviation(S.sel.team)} ${role}`}: ${paths[role] ? paths[role].split(/[\\/]/).pop() : 'not selected'}`).join(' · ');
   $('film-name').title = $('film-name').textContent;
   rebuildSplitPairs();
   selectFirstLinked({ playId });
@@ -1006,10 +1113,10 @@ function renderFilterDataWarning() {
   if (missing.length) messages.push(`No matching data for: ${missing.map(spec => spec.label).join(', ')}. These filters remain applied; clear them to broaden results.`);
   const noPlayers = !source.some(p => p.onField?.offense?.length || p.onField?.defense?.length);
   const noPersonnel = !source.some(p => p.personnel?.offense) || !source.some(p => p.personnel?.defense);
-  if (source.length && (noPlayers || noPersonnel || incomplete)) {
+  if (S.league === 'nfl' && source.length && (noPlayers || noPersonnel || incomplete)) {
     messages.push('Player/personnel filtering needs participation data. If historical data is unavailable, capture this game with the optional NFL Pro extension (subscription required) and import its CSV. Personnel inference needs complete, supported player positions.');
   }
-  if (missing.some(spec => ['qbLocation', 'motion', 'playAction', 'blitz', 'pressure', 'boxCategory', 'defPersonnelGroup'].includes(spec.key))) {
+  if (S.league === 'nfl' && missing.some(spec => ['qbLocation', 'motion', 'playAction', 'blitz', 'pressure', 'boxCategory', 'defPersonnelGroup'].includes(spec.key))) {
     messages.push('The updated NFL Pro extension can capture available NGS alignment, motion, play action, blitz/pressure flags, box categories, and personnel groups. Recapture the game to import them. Exact rush/blitz counts, RPO, screen, no-huddle, and coverage still need other data.');
   }
   if (incomplete) {
@@ -1021,6 +1128,9 @@ function renderFilterDataWarning() {
 }
 
 const YES_NO = [['true', 'Yes'], ['false', 'No']];
+const metricDirection = (p, key) => p.gameId?.startsWith('cfb-') && A22.analysis.scoredSnap(p) && Number.isFinite(p[key])
+  ? p[key] > 0 ? 'gain' : p[key] < 0 ? 'loss' : 'even' : '';
+const DIRECTIONS = [['gain', 'Increase'], ['loss', 'Decrease'], ['even', 'No change']];
 /**
  * Advanced select filters. Each is shown only when the loaded game has data for it. Option
  * values match exactly, or as "N+" (at least N) / "<=N" (at most N). `options: 'values'` lists
@@ -1028,6 +1138,9 @@ const YES_NO = [['true', 'Yes'], ['false', 'No']];
  */
 const ADV_CHOICES = [
   { key: 'down', group: 'situation', label: 'Down', get: (p) => p.down, options: [['1', '1st'], ['2', '2nd'], ['3', '3rd'], ['4', '4th']] },
+  { key: 'redZone', group: 'situation', label: 'Red zone', get: (p) => A22.analysis.scoredSnap(p) && Number.isFinite(p.yardsToGoal) ? p.yardsToGoal <= 20 : null, options: YES_NO, title: 'Run or pass from the opponent’s 20-yard line or closer' },
+  { key: 'epaDirection', group: 'situation', label: 'Expected points', get: (p) => metricDirection(p, 'epa'), options: DIRECTIONS, title: 'Change in expected points (EPA) for the offense on runs and passes' },
+  { key: 'wpaDirection', group: 'situation', label: 'Win probability', get: (p) => metricDirection(p, 'wpa'), options: DIRECTIONS, title: 'Change in win probability (WPA) for the offense on runs and passes' },
   { key: 'player', group: 'players', label: 'On-field player', get: (p) => [...(p.onField?.offense || []), ...(p.onField?.defense || [])].map(ADV.playerKey).filter(Boolean), options: 'players' },
   { key: 'offPersonnel', group: 'presnap', label: 'Off. personnel', get: (p) => ADV.formatOffensePackage(p.personnel?.offense, p), options: 'values', title: 'RB count then TE count; extra OL count as TEs, with total OL in parentheses. Direct snaps to backs/WRs append Wildcat; TE snaps or FTN QB sneaks append Tush push.' },
   { key: 'defPackage', group: 'defense', label: 'Def. package', get: (p) => p.personnel?.defense, options: 'values', order: ADV.DEFENSE_ORDER, title: 'Jumbo: 4+ DL, 2+ OLB and at most 4 DBs. Jumbo nickel: 3 DL, 1 OLB, 2 ILB/MLB and 5 DBs. 32 dime: 3 DL/OLB combined, 2 ILB/MLB and 6 DBs. Complete listed-position estimates. Otherwise 4 DBs: front (DL-LB); 5: Nickel; 6: Dime; 7+: Quarter; 3 or fewer: Goal line' },
@@ -1183,7 +1296,10 @@ function renderAdvancedFilters() {
   }
   renderPlayerFilter();
   renderFilterCounts();
-  $('adv-note').hidden = !source.length || source.some((p) => p.personnel || p.charting);
+  $('adv-note').hidden = S.league === 'college' || !source.length || source.some((p) => p.personnel || p.charting);
+  $('college-data-note').hidden = S.league !== 'college';
+  $('filter-receiving').hidden = S.league === 'college' && !source.some(p => Number.isFinite(p.airYards)) &&
+    S.filter.airMin == null && S.filter.airMax == null;
   updateAdvancedIndicator();
   renderFilterDataWarning();
   renderPresetOptions();
@@ -1300,7 +1416,7 @@ function renderActiveFilterChips() {
   const f = S.filter;
   if (f.text) add('text', `Search: ${f.text}`);
   if (f.type !== 'all') add('type', f.type === 'special' ? 'Special teams' : f.type);
-  if (f.offense) add('offense', `Offense: ${f.offense}`);
+  if (f.offense) add('offense', `Offense: ${A22.teams.abbreviation(f.offense)}`);
   if (f.qtr) add('qtr', `Quarter: ${f.qtr}`);
   if (f.result) add('result', `Result: ${f.result}`);
   for (const key of Object.keys(RANGE_FILTERS)) {
@@ -1313,11 +1429,18 @@ function renderActiveFilterChips() {
     for (const selected of Array.isArray(value) ? value : value ? [value] : []) {
       const name = key === 'player'
         ? choiceOptions(ADV_CHOICES.find(spec => spec.key === key)).find(([id]) => id === selected)?.[2] || selected
-        : `${ADV_CHOICES.find(spec => spec.key === key)?.label || key}: ${selected}`;
+        : advancedChoiceLabel(key, selected);
       add(`choice:${key}`, name, selected);
     }
   }
   $('active-filter-chips').innerHTML = chips.join('');
+}
+
+function advancedChoiceLabel(key, value) {
+  const spec = ADV_CHOICES.find(choice => choice.key === key);
+  if (Array.isArray(value)) return `${spec?.label || key}: ${value.join(' + ')}`;
+  const label = Array.isArray(spec?.options) && spec.options.find(([id]) => id === value)?.[1];
+  return `${spec?.label || key}: ${label || value}`;
 }
 
 function clearOneFilter(key, value) {
@@ -1353,7 +1476,7 @@ function renderQuarters() {
 function renderParticipationStatus() {
   const imported = S.plays.filter((p) => p.participation?.source === 'NFL Pro');
   const el = $('participation-status');
-  el.hidden = S.mode === 'analysis' || !S.game || (!S.settings.participationRoot && !imported.length);
+  el.hidden = S.league === 'college' || S.mode === 'analysis' || !S.game || (!S.settings.participationRoot && !imported.length);
   if (el.hidden) return;
   const complete = imported.filter((p) => p.participation.status === 'complete').length;
   const charted = S.plays.filter(p => p.nflProCharting).length;
@@ -1440,6 +1563,10 @@ function playerLine(pl) {
 
 function renderAdvancedInfo(p) {
   const tags = p ? ADV.tags(p) : [];
+  if (p?.gameId?.startsWith('cfb-')) {
+    if (Number.isFinite(p.epa)) tags.push(`EPA: ${p.epa.toFixed(2)}`);
+    if (Number.isFinite(p.wpa)) tags.push(`WPA: ${(100 * p.wpa).toFixed(2)} pp`);
+  }
   if (p?.personnel?.inferred) tags.push('Personnel inferred from positions');
   if (p?.participation) tags.push(`${p.participation.source} participation · ${p.participation.status}`);
   const supplied = Object.keys(p?.chartingSources || {}).filter(key => p.chartingSources[key] === 'NFL Pro / NGS');
@@ -1469,7 +1596,7 @@ function driveHeader(p) {
   if (p.driveTop) bits.push(p.driveTop);
   const res = P.driveLabel(p);
   const tone = /touchdown|field goal/i.test(res) ? 'good' : /turnover|interception|fumble|safety|downs/i.test(res) ? 'bad' : '';
-  const team = p.posteam ? `<span class="dteam">${esc(p.posteam)}</span>` : '';
+  const team = p.posteam ? `<span class="dteam">${esc(A22.teams.abbreviation(p.posteam))}</span>` : '';
   return `<li class="drive-head">${team}<span>Drive ${esc(p.driveNum ?? '')}</span>` +
     `<span class="muted">${esc(bits.join(' · '))}</span>${res ? `<span class="dres ${tone}">${esc(res)}</span>` : ''}</li>`;
 }
@@ -1494,7 +1621,7 @@ function renderInfo() {
   if (p) {
     const swatch = `<i class="sw ${p.cat === 'other' ? 'penalty' : p.cat}"></i>`;
     head.innerHTML = `${swatch}<span>${esc(P.clockLabel(p))}</span><span>${esc(P.downDistance(p))}${p.yrdln ? ' at ' + esc(p.yrdln) : ''}</span>` +
-      `<span class="muted">${esc(p.posteam)} ball</span>${boxHtml(p)}` +
+      `<span class="muted">${esc(A22.teams.abbreviation(p.posteam))} ball</span>${boxHtml(p)}` +
       p.key.concat(p.neg).map((k) => `<span class="badge ${k}">${k}</span>`).join('');
     $('play-desc').textContent = p.desc;
     renderAdvancedInfo(p);
@@ -2060,7 +2187,7 @@ async function prepareHeadshots(clips) {
 }
 
 async function loadHeadshots(clips) {
-  const players = clips.map(({ play }) => P.primaryPlayer(play)).filter(Boolean);
+  const players = clips.map(({ play }) => play.gameId?.startsWith('cfb-') ? null : P.primaryPlayer(play)).filter(Boolean);
   const byId = new Map(players.filter((player) => player.id).map((player) => [player.id, player]));
   const images = new Map();
   const warnings = new Set(players.filter((player) => !player.id).map((player) => `${player.name}: no player ID available`));
@@ -2146,7 +2273,7 @@ function openShare() {
         rewinds: [],
       };
     });
-    const matchup = S.game ? `${S.game.awayTeam} at ${S.game.homeTeam} · ${S.game.season} · Week ${S.game.week}` : 'AMP22';
+    const matchup = S.game ? matchupLabel(S.game) : 'AMP22';
     S.exportDraft = { file: S.film.path, clips, matchup, team: S.sel.team || S.settings.defaultTeam };
     $('share-preview-play').innerHTML = clips.map(({ play }, i) => `<option value="${i}">${i + 1}. ${esc(P.clockLabel(play))} · ${esc(P.overlaySummary(play))}</option>`).join('');
     selectTrimPlay();
@@ -2669,7 +2796,7 @@ async function exportSelection() {
       file, mode, clean, report, overlaySeconds,
       overlayPosition: sharePosition,
       suggestedName: A22.clipExport.exportFilename(clips.map((clip) => clip.play), {
-        team, playNumber: clips[0].playNumber, role: A22.align.filmRole(clips[0].play, team),
+        team: A22.teams.abbreviation(team), playNumber: clips[0].playNumber, role: A22.align.filmRole(clips[0].play, team),
       }),
       clips: clips.map(({ play, playNumber, info, fps, url, highlightKey, gameId, highlights, ...range }) => clean ? range : {
         ...range, highlights, card: playCard(play, mode, matchup, images.get(P.primaryPlayer(play)?.id), sharePosition, appearance),
@@ -3334,7 +3461,7 @@ function wire() {
   });
   window.createCloudAISettings();
   analysisLab = window.createAnalysisLab({
-    getContext: () => ({ games: S.games, sel: S.sel, game: S.game, plays: S.plays, warning: S.participationWarning }),
+    getContext: () => ({ league: S.league, games: S.games, sel: S.sel, game: S.game, plays: S.plays, warning: S.participationWarning }),
     preparePlays: derivePlays,
     matchesFilter: passesFilter,
     filterDescription: analysisFilterDescription,
@@ -3390,8 +3517,31 @@ function wire() {
   $('pop-a').addEventListener('click', () => popAngle('a'));
   $('pop-b').addEventListener('click', () => popAngle('b'));
   $('return-angle').addEventListener('click', () => dockAngle());
+  $('sel-league').addEventListener('change', async () => {
+    const league = $('sel-league').value;
+    if (league !== S.league && await loadSchedule(false, { league })) await loadGame();
+  });
   $('sel-season').addEventListener('change', () => onSelectorChange('season'));
-  $('sel-team').addEventListener('change', () => onSelectorChange('team'));
+  $('sel-team').addEventListener('click', () => toggleTeamPicker($('team-menu').hidden));
+  $('team-search').addEventListener('input', () => renderTeamOptions());
+  $('team-search').addEventListener('keydown', (event) => {
+    const { key } = event;
+    if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === 'Escape') toggleTeamPicker(false, true);
+    else if (key === 'Enter') chooseTeam(activeTeamOption);
+    else if (teamOptions.length) setTeamOption(Math.max(0, Math.min(teamOptions.length - 1,
+      activeTeamOption + (key === 'ArrowDown' ? 1 : -1))));
+  });
+  $('team-options').addEventListener('mousedown', (event) => event.preventDefault());
+  $('team-options').addEventListener('click', (event) => {
+    const option = event.target.closest('[data-team-index]');
+    if (option) chooseTeam(Number(option.dataset.teamIndex));
+  });
+  $('team-picker').addEventListener('focusout', (event) => {
+    if (!$('team-picker').contains(event.relatedTarget)) toggleTeamPicker(false);
+  });
   $('sel-week').addEventListener('change', () => onSelectorChange('week'));
 
   $('film-format').addEventListener('change', async () => {
@@ -3431,7 +3581,7 @@ function wire() {
     analyze(true, { auto: true, films: S.coverageRetune });
   });
   $('btn-cancel').addEventListener('click', () => S.progressFile && window.api.cancelAnalysis(S.progressFile));
-  $('btn-refresh').addEventListener('click', async () => { await loadSchedule(true); await loadGame(true); });
+  $('btn-refresh').addEventListener('click', async () => { if (await loadSchedule(true)) await loadGame(true); });
   $('btn-settings').addEventListener('click', () => { draft = null; toggleOverlay('settings', true); });
   $('btn-help').addEventListener('click', () => toggleOverlay('help'));
   $('btn-command').addEventListener('click', openCommandPalette);
@@ -3563,7 +3713,7 @@ function wire() {
     try {
       const r = await window.api.exportData({
         ...REPORT.mergeOptions(), format: 'csv', layout: $('data-layout').value,
-        matchup: `${S.game.awayTeam} at ${S.game.homeTeam} · ${S.game.season} · Week ${S.game.week}`,
+        matchup: matchupLabel(S.game),
         team: S.sel.team, plays: indices.map((i) => S.plays[i]),
         packages: analysisLab?.getPackages(),
       });
@@ -4044,7 +4194,7 @@ function wire() {
 
 let participationRevision = 0;
 async function refreshParticipation(automatic = false) {
-  if (!S.game) return;
+  if (!S.game || S.league === 'college') return;
   const gameId = S.game.gameId;
   const revision = ++participationRevision;
   const filmRevision = S.filmRevision;
@@ -4081,8 +4231,10 @@ async function refreshParticipation(automatic = false) {
 
 (async function boot() {
   wire();
+  let league = 'nfl';
   try {
     await setWorkspaceMode(localStorage.getItem('amp22.workspace') === 'analysis' ? 'analysis' : 'film', false);
+    if (localStorage.getItem('amp22.league') === 'college') league = 'college';
   } catch (error) { setStatus(`Workspace preference could not be loaded: ${error.message}`, true); }
   const init = await window.api.init();
   $('app-version').textContent = `AMP22 ${init.version}`;
@@ -4090,7 +4242,7 @@ async function refreshParticipation(automatic = false) {
   applySettings(init.settings);
   window.api.onParticipationChanged(() => refreshParticipation(true));
   checkUpdates(true);
-  if (await loadSchedule(false)) {
+  if (await loadSchedule(false, { league }) || (league === 'college' && await loadSchedule(false))) {
     await loadGame(false);
     try {
       if (localStorage.getItem('amp22.onboarding.dismissed') !== 'true') {

@@ -163,7 +163,8 @@
         ypp: average(totalYards, yards.length), epa: average(totalEpa, epas.length),
         success: average(epas.filter((p) => p.epa > 0).length, epas.length),
         explosive: average(yards.filter((p) => p.yards >= (p.playType === 'run' ? 10 : 20)).length, yards.length),
-        conversion: average(late.filter((p) => p.flags?.first_down || p.flags?.touchdown || p.yards >= p.ydstogo).length, late.length),
+        conversion: average(late.filter((p) => !p.flags?.interception && !p.flags?.fumble_lost &&
+          (p.flags?.first_down || (p.flags?.touchdown && (!p.tdTeam || p.tdTeam === p.posteam)) || p.yards >= p.ydstogo)).length, late.length),
       };
     });
     const sources = {};

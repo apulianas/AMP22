@@ -391,6 +391,49 @@ async function exerciseAnalysis({ app, win }) {
   await waitUntil(`$('lab-summary').textContent.includes('480Scored snapsBAL defense') && !$('lab-content').hidden`);
   assert.equal(await js(`$('lab-selection-mode').value`), 'all');
   assert.match(await js(`$('lab-selection-count').textContent`), /All filtered plays included/);
+  const collegeGames = [1, 2, 3].map(week => ({
+    gameId: `cfb-${week}`, season: 2026, week, gameType: 'REG', completed: true,
+    homeTeam: 'cfb-2449', awayTeam: 'cfb-147', homeScore: 21, awayScore: 14, gameday: `2026-09-${week + 10}`,
+  }));
+  const collegeRequests = [];
+  ipcMain.removeHandler('pbp:get');
+  ipcMain.handle('pbp:get', (_event, request) => {
+    collegeRequests.push(request);
+    const source = request.gameId === 'cfb-1' ? 'espn' : 'ncaa';
+    const play = P.normalizePlay({ game_id: request.gameId, play_id: 1, posteam: 'cfb-2449', defteam: 'cfb-147',
+      play_type: 'run', down: 1, ydstogo: 10, yards_gained: 4, epa: source === 'espn' ? 0.5 : '', desc: 'College fixture' });
+    return { source, plays: [{ ...play, dataSource: source, wpa: null }] };
+  });
+  await js(`(async () => {
+    S.league = 'college';
+    S.games = ${JSON.stringify(collegeGames)};
+    S.collegeSeasons = [2026];
+    S.collegeTeams = [
+      {id: 'cfb-2449', name: 'North Dakota State Bison', division: 'fcs', abbreviation: 'NDSU', conference: 'MVFC'},
+      {id: 'cfb-147', name: 'Montana State Bobcats', division: 'fcs', abbreviation: 'MTST', conference: 'Big Sky'}
+    ];
+    A22.teams.registerCollege(S.collegeTeams);
+    S.sel = {season: 2026, team: 'cfb-2449', gameId: 'cfb-1'};
+    $('lab-scope').value = 'game';
+    $('lab-group').value = 'all';
+    $('lab-split').value = 'none';
+    renderSelectors();
+    await loadGame();
+    $('lab-side').value = 'offense';
+    $('lab-side').dispatchEvent(new Event('change'));
+  })()`);
+  await waitUntil(`$('lab-summary').textContent.includes('1Scored snapsNDSU offense') && !$('lab-content').hidden`);
+  collegeRequests.length = 0;
+  await js(`$('lab-from').value = '1'; $('lab-to').value = '3';
+    $('lab-scope').value = 'range'; $('lab-scope').dispatchEvent(new Event('change'));`);
+  await waitUntil(`$('lab-summary').textContent.includes('3Scored snapsNDSU offense') && !$('lab-content').hidden`);
+  collegeRequests.length = 0;
+  await js(`$('lab-reload').click()`);
+  await waitUntil(`!$('lab-reload').disabled && !$('lab-content').hidden`);
+  assert.deepEqual(collegeRequests.map(request => request.forceSeason), [true, true, false],
+    'the first NCAA fallback refreshes the shared season table even when an ESPN game came first');
+  assert.match(await js(`$('lab-coverage').textContent`), /ESPN-derived: 1 snaps, NCAA: 2 snaps/);
+  assert.match(await js(`$('lab-coverage').textContent`), /known EPA: 1\/3/);
   console.log('ANALYSIS WORKFLOWS PASSED (NO FILM ACCESS)');
   app.exit(0);
 }

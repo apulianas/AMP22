@@ -201,7 +201,7 @@ class AnalyticsAI {
     if (!context || !['offense', 'defense'].includes(context.side) || typeof context.scope !== 'string' ||
         context.scope.length > 1000 || typeof context.filters !== 'string' || context.filters.length > 4000 ||
         !Number.isInteger(context.snaps) || context.snaps < 0 || context.snaps > 20000 ||
-        typeof context.team !== 'string' || !/^[A-Z]{2,3}$/.test(context.team)) throw new Error('Invalid analytics context.');
+        typeof context.team !== 'string' || !/^(?:[A-Z]{2,3}|cfb-\d{1,12})$/.test(context.team)) throw new Error('Invalid analytics context.');
     const permittedLabels = AI.queryCatalog(request.question, labels);
     const prompt = AI.prompt(request.question, context, { ...labels, players: permittedLabels.players });
     const schema = AI.querySchema(request.question, permittedLabels);
