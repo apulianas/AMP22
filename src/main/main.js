@@ -11,6 +11,7 @@ const playReports = require('./reports');
 const reportOptions = require('../shared/reports');
 const { safeFilename, exportSequence } = require('../shared/export');
 const { DataService } = require('./data');
+const { CollegeData } = require('./college-data');
 const { JsonStore } = require('./store');
 const { UpdateService } = require('./updates');
 const settingsMod = require('../shared/settings');
@@ -23,6 +24,7 @@ const playerTracking = require('./tracking');
 
 let win = null;
 let data;
+let collegeData;
 let settingsStore;
 let gamesStore;
 let analysisDir;
@@ -199,13 +201,16 @@ function registerIpc() {
     return getSettings();
   });
 
-  ipcMain.handle('schedule:get', async (_e, { force } = {}) => {
+  ipcMain.handle('schedule:get', async (_e, { force, league = 'nfl', season, team } = {}) => {
+    if (league === 'college') return collegeData.loadSchedule({ force, season, team });
+    if (league !== 'nfl') throw new Error('Invalid league.');
     const { games, warning } = await data.loadSchedule({ force });
     const def = schedule.defaultSelection(games, { team: getSettings().defaultTeam });
     return { games, defaultSelection: def, warning };
   });
 
-  ipcMain.handle('pbp:get', async (_e, { season, gameId, force }) => {
+  ipcMain.handle('pbp:get', async (_e, { season, gameId, force, forceSeason }) => {
+    if (typeof gameId === 'string' && gameId.startsWith('cfb-')) return collegeData.loadGamePlays(season, gameId, { force, forceSeason });
     const def = data.games ? schedule.defaultSelection(data.games.list) : null;
     const result = await data.loadGamePlays(season, gameId, { force, current: !def || season >= def.season, participationRoot: getSettings().participationRoot });
     return { ...result, warning: [result.warning, participationWatchError].filter(Boolean).join(' ') };
@@ -304,7 +309,7 @@ function registerIpc() {
       const paths = saved.filmFormat === 'split'
         ? Object.values((saved.splitFilmPaths || {})[game.team] || {}).filter(Boolean)
         : [saved.filmPath].filter(Boolean);
-      const candidates = root && videos.length
+      const candidates = root && videos.length && !game.gameId.startsWith('cfb-')
         ? films.rankCandidates(videos, { week: game.week, opponent: game.opponent, season: game.season, team: game.team }).ranked
         : [];
       const suggested = candidates[0] ? path.join(root, candidates[0].path) : null;
@@ -461,6 +466,7 @@ app.whenReady().then(() => {
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIcon);
   const ud = app.getPath('userData');
   data = new DataService(path.join(ud, 'cache'), (url, options) => net.fetch(url, options));
+  collegeData = new CollegeData(data.cached.bind(data));
   settingsStore = new JsonStore(path.join(ud, 'settings.json'), {});
   if (!Object.hasOwn(settingsStore.get(), 'participationRoot')) {
     const participationRoot = app.getPath('downloads');

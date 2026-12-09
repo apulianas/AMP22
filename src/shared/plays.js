@@ -279,14 +279,14 @@
   function downDistance(p) {
     if (!p.down) return '';
     const [side, yd] = p.yrdln.split(' ');
-    const goal = p.ydstogo != null && side && side !== p.posteam && Number(yd) === p.ydstogo;
+    const goal = p.goalToGo ?? (p.ydstogo != null && side && side !== p.posteam && Number(yd) === p.ydstogo);
     const togo = goal ? 'Goal' : p.ydstogo;
     return `${ordinal(p.down)} & ${togo}`;
   }
 
   function clockLabel(p) {
     if (!p.qtr) return '';
-    return `${p.qtr === 5 ? 'OT' : 'Q' + p.qtr} ${p.time}`;
+    return `${p.qtr === 5 ? 'OT' : p.qtr > 5 ? `OT${p.qtr - 4}` : 'Q' + p.qtr} ${p.time}`;
   }
 
   function primaryPlayer(p) {

@@ -41,7 +41,7 @@ function renderer() {
   vm.runInContext(`
     updateSelection = () => {};
     selectPlay = (i) => { S.curPlay = i; };
-    globalThis.renderer = { S, derivePlays, renderList, navPlay, renderAdvancedFilters, setAdvancedChoice, removePlayerFilter, renderInfo, popAngle, updateAngleButtons, renderUpdate, checkUpdates, closeUpdate, handleKeydown, renderFilmSetup, refreshParticipation, chooseFilterPreset, saveFilterPreset, filterChoiceCount, renderFilterCounts, clearAllFilters, renderOffenseOptions, selectFirstLinked, filmWeightsFor, filmCoverage, checkFilmCoverage, syncFilterControls, setResultFilter, prepareAnalysisEntry, renderDurationSuggestion, applyDurationSuggestion, saveDurationPreference, exportSelection, trimmedExportClips, currentSnapClip, clipSnap, saveClipSnap, renderFilmSnap, learnExportPreferences, ADV_CHOICES, choiceOptions };
+    globalThis.renderer = { S, teamsList, derivePlays, renderList, navPlay, renderAdvancedFilters, setAdvancedChoice, removePlayerFilter, renderInfo, popAngle, updateAngleButtons, renderUpdate, checkUpdates, closeUpdate, handleKeydown, renderFilmSetup, refreshParticipation, chooseFilterPreset, saveFilterPreset, filterChoiceCount, renderFilterCounts, clearAllFilters, renderOffenseOptions, selectFirstLinked, filmWeightsFor, filmCoverage, checkFilmCoverage, syncFilterControls, setResultFilter, prepareAnalysisEntry, renderDurationSuggestion, applyDurationSuggestion, saveDurationPreference, exportSelection, trimmedExportClips, currentSnapClip, clipSnap, saveClipSnap, renderFilmSnap, learnExportPreferences, ADV_CHOICES, choiceOptions };
   `, context);
   const api = context.renderer;
   api.S.settings = { keyPlays: {}, skipNoFilm: false };
@@ -56,6 +56,15 @@ function renderer() {
   api.derivePlays();
   return { ...api, elements, context, visible: () => Array.from(api.S.visible) };
 }
+
+test('college picker includes FBS and FCS schools without exposing lower-division opponents as fully covered teams', () => {
+  const r = renderer();
+  r.S.league = 'college';
+  r.S.collegeTeams = [
+    { id: 'cfb-333', division: 'fbs' }, { id: 'cfb-2449', division: 'fcs' }, { id: 'cfb-999', division: 'd2' },
+  ];
+  assert.deepEqual(Array.from(r.teamsList(2026)), ['cfb-333', 'cfb-2449']);
+});
 
 test('confirmed snaps persist per film/play, replace training examples, survive opt-out, and clear cleanly', async () => {
   const r = renderer();

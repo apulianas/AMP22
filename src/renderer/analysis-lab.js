@@ -16,6 +16,8 @@ window.createAnalysisLab = function ({ getContext, preparePlays, matchesFilter, 
   let evidenceId = null;
   let revision = 0;
   let contextKey = '';
+  let contextLeague = 'nfl';
+  let nflGrouping = null;
   let selectionContextKey = '';
   let loaded = [];
   let warnings = [];
@@ -191,18 +193,39 @@ window.createAnalysisLab = function ({ getContext, preparePlays, matchesFilter, 
   function scopeGames(ctx) {
     if ($('scope').value === 'game') return ctx.game ? [ctx.game] : [];
     const from = $('from').valueAsNumber, to = $('to').valueAsNumber;
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to > 22 || from > to) {
-      throw new Error('Choose a valid inclusive week range from 1 through 22.');
+    const min = ctx.league === 'college' ? 0 : 1;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < min || to > 22 || from > to) {
+      throw new Error(`Choose a valid inclusive week range from ${min} through 22.`);
     }
     return ctx.games.filter((g) => g.season === ctx.sel.season && (g.homeTeam === ctx.sel.team || g.awayTeam === ctx.sel.team) &&
-      g.week >= from && g.week <= to && g.homeScore != null && g.awayScore != null)
+      g.week >= from && g.week <= to && (ctx.league !== 'college' || g.gameType === 'REG') &&
+      g.homeScore != null && g.awayScore != null)
       .sort((a, b) => a.week - b.week || a.gameId.localeCompare(b.gameId));
   }
 
   function scopeLabel(ctx, games) {
+    const a = A22.teams.abbreviation;
     return $('scope').value === 'game' && ctx.game
-      ? `${ctx.game.season} Week ${ctx.game.week}: ${ctx.game.awayTeam} at ${ctx.game.homeTeam}`
-      : `${ctx.sel.season} ${ctx.sel.team}, weeks ${$('from').value}-${$('to').value}, ${games.length} completed games (REG/postseason as scheduled)`;
+      ? `${ctx.game.season} ${ctx.game.gameType === 'POST' ? 'Postseason' : `Week ${ctx.game.week}`}: ${a(ctx.game.awayTeam)} ${ctx.game.neutralSite ? 'vs' : 'at'} ${a(ctx.game.homeTeam)}`
+      : `${ctx.sel.season} ${a(ctx.sel.team)}, weeks ${$('from').value}-${$('to').value}, ${games.length} completed games (${ctx.league === 'college' ? 'regular season only' : 'REG/postseason as scheduled'})`;
+  }
+
+  function setLeague(league) {
+    if (contextLeague === league) return;
+    contextLeague = league;
+    const college = league === 'college';
+    const availability = { group: ['all', 'half'], split: ['none', 'type', 'half'], chart: ['bars', 'halves'] };
+    if (college) nflGrouping = Object.fromEntries(Object.keys(availability).map(id => [id, $(id).value]));
+    for (const [id, supported] of Object.entries(availability)) {
+      const select = $(id);
+      for (const option of select.options) option.hidden = option.disabled = college && !supported.includes(option.value);
+      if (college && !supported.includes(select.value)) select.value = supported[0];
+      else if (!college && nflGrouping) select.value = nflGrouping[id];
+    }
+    $('from').min = $('to').min = college ? '0' : '1';
+    if ($('from').valueAsNumber <= 1) $('from').value = $('from').min;
+    if ($('to').valueAsNumber === 0 && !college) $('to').value = $('to').min;
+    $('scope').options[1].textContent = college ? 'Regular-season week range' : 'Team week range';
   }
 
   function selectionMatches(play) {
@@ -375,20 +398,23 @@ window.createAnalysisLab = function ({ getContext, preparePlays, matchesFilter, 
       if (!games.length) throw new Error('No completed games in this scope.');
       const next = [];
       const notes = [];
+      let refreshNcaa = force;
       for (let i = 0; i < games.length; i++) {
         const game = games[i];
         $('status').textContent = `Loading play data ${i + 1} of ${games.length} (no film)...`;
         let entry;
         if (game.gameId === ctx.sel.gameId && !force && !cache.has(game.gameId)) {
-          if (!ctx.plays.length) throw new Error(`No play-by-play loaded for ${game.gameId}. Use Reload data to retry.`);
+          if (!ctx.plays.length) throw new Error(`${ctx.warning || `No play-by-play loaded for ${game.gameId}.`} Use Reload data to retry.`);
           entry = { plays: ctx.plays, warning: ctx.warning };
         } else {
           entry = !force && cache.get(game.gameId);
           if (!entry) {
-            // All games share season-level sources; force their download only once.
-            entry = await window.api.getPlays({ season: game.season, gameId: game.gameId, force: force && i === 0 });
+            // NCAA fallback and NFL tables are season-wide; refresh them only once per scope.
+            entry = await window.api.getPlays({ season: game.season, gameId: game.gameId,
+              force: force && (ctx.league === 'college' || i === 0), forceSeason: refreshNcaa });
+            if (entry.source === 'ncaa') refreshNcaa = false;
             if (token !== revision) return;
-            if (!entry.plays.length) throw new Error(`No play-by-play available for ${game.gameId}. No partial aggregate is shown.`);
+            if (!entry.plays.length) throw new Error(`No play-by-play available for ${game.gameId}. ${entry.warning ? `${entry.warning} ` : ''}No partial aggregate is shown.`);
             cache.set(game.gameId, entry);
           }
         }
@@ -490,7 +516,7 @@ window.createAnalysisLab = function ({ getContext, preparePlays, matchesFilter, 
     const successRate = knownEpa.length
       ? knownEpa.filter((play) => play.epa > 0).length / knownEpa.length : null;
     $('summary').innerHTML = [
-      [result.n, 'Scored snaps', `${ctx.sel.team} ${side}`],
+      [result.n, 'Scored snaps', `${A22.teams.abbreviation(ctx.sel.team)} ${side}`],
       [A.format(yardsPerPlay, 'ypp'), 'Yards per play', `${knownYards.length}/${result.n} known`],
       [A.format(epaPerPlay, 'epa'), 'EPA per play', `${knownEpa.length}/${result.n} known`],
       [A.format(successRate, 'success'), 'Success rate', `${knownEpa.length}/${result.n} known`],
@@ -504,7 +530,10 @@ window.createAnalysisLab = function ({ getContext, preparePlays, matchesFilter, 
     }
     const chartingText = [...chartingSources].map(([source, n]) => `${source}: ${n} snaps`).join('; ') || 'No source-labelled charting';
     const disagreements = result.plays.filter((play) => Object.keys(play.chartingConflicts || {}).length).length;
-    const coverage = `${sourceText}. Known yards: ${result.knownYards}/${result.n}; complete defensive position lists: ${result.completeDefense}/${result.n}. PBP/EPA: nflverse/nflfastR. Charting sources (may overlap): ${chartingText}. Source disagreements: ${disagreements} snaps; retained source values are used.`;
+    const ncaaSnaps = result.plays.filter(play => play.dataSource === 'ncaa').length;
+    const coverage = ctx.league === 'college'
+      ? `PBP: cfbfastR / SportsDataverse; ESPN-derived: ${result.n - ncaaSnaps} snaps, NCAA: ${ncaaSnaps} snaps. Known yards: ${result.knownYards}/${result.n}; known EPA: ${knownEpa.length}/${result.n}. NCAA fallback has no EPA/WPA. Full on-field lineups and NFL-style charting are not available.`
+      : `${sourceText}. Known yards: ${result.knownYards}/${result.n}; complete defensive position lists: ${result.completeDefense}/${result.n}. PBP/EPA: nflverse/nflfastR. Charting sources (may overlap): ${chartingText}. Source disagreements: ${disagreements} snaps; retained source values are used.`;
     $('quality-warning').textContent = warnings.join(' ');
     const quality = [
       disagreements ? `${disagreements} source difference${disagreements === 1 ? '' : 's'}` : '',
@@ -534,7 +563,7 @@ window.createAnalysisLab = function ({ getContext, preparePlays, matchesFilter, 
     }
     const limit = chartRows.length !== result.rows.length ? `Graphic shows ${chartRows.length} of ${result.rows.length} groups, ordered by combined group snaps with splits together. Table and Summary CSV include all groups.` : 'Graphic includes all groups.';
     report = {
-      title: `${ctx.sel.team} ${side === 'defense' ? 'defense: efficiency allowed' : 'offense: efficiency gained'}`,
+      title: `${A22.teams.abbreviation(ctx.sel.team)} ${side === 'defense' ? 'defense: efficiency allowed' : 'offense: efficiency gained'}`,
       subtitle: `${$('scope-note').textContent} / ${A.GROUPS[group]} by ${A.SPLITS[split]}`,
       notes: `${coverage} Shared filters: ${shared}. Cohort: ${result.n} scored snaps. ${limit}${warnings.length ? ' DATA WARNINGS: ' + warnings.join(' | ') : ''}`,
       rows: chartRows.map(({ plays, ...r }) => r), metric: $('metric').value, chart,
@@ -816,6 +845,7 @@ window.createAnalysisLab = function ({ getContext, preparePlays, matchesFilter, 
     refresh() {
       if (root.hidden) return;
       const ctx = getContext();
+      setLeague(ctx.league);
       const key = JSON.stringify([ctx.sel.season, ctx.sel.team, ctx.sel.gameId]);
       discoverAI(key !== contextKey);
       if (key !== selectionContextKey) { selectionContextKey = key; resetSelection(); }

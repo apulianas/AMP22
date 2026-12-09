@@ -92,6 +92,19 @@ button:disabled { opacity: .4; cursor: default; }
 #topbar { min-height: 46px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
 #topbar > button { flex: none; white-space: nowrap; }
 #topbar > select { min-width: 0; }
+#sel-week { max-width: min(280px, 30vw); }
+#team-picker { position: relative; }
+#sel-team { max-width: 162px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+#sel-team::after { content: ' ▾'; }
+#team-menu { position: absolute; z-index: 15; top: calc(100% + 6px); left: 0; width: 290px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px #0008; }
+#team-search { width: 100%; }
+#team-options { max-height: min(310px, 48vh); overflow-y: auto; margin-top: 4px; }
+.team-option { padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+.team-option.active, .team-option:hover { background: var(--panel2); }
+.team-option[aria-selected="true"] { box-shadow: inset 2px 0 var(--accent); }
+.team-option small { display: block; color: var(--muted); }
+#team-empty { margin: 8px; }
 #topbar .brand { display: flex; align-items: center; gap: 3px; flex: none; height: 36px; padding: 0 8px; margin-right: 6px; background: transparent; border-radius: 8px; }
 #topbar .brand-amp { display: block; width: 52px; height: 34px; mask: url("assets/amp.svg") center / contain no-repeat;
   background: linear-gradient(150deg, rgba(255,255,255,.55), transparent 35%, rgba(255,255,255,.25) 48%, transparent 58%), linear-gradient(#ffd09a, #ff8a24 40%, #bf520e 78%, #ffad63); }

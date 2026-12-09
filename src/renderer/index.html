@@ -17,8 +17,19 @@
       <button id="mode-film" aria-pressed="true">Film Room</button>
       <button id="mode-analysis" aria-pressed="false">Analysis Lab</button>
     </div>
+    <select id="sel-league" aria-label="League" title="League">
+      <option value="nfl">NFL</option>
+      <option value="college">College (FBS + FCS)</option>
+    </select>
     <select id="sel-season" title="Season"></select>
-    <select id="sel-team" title="Team"></select>
+    <div id="team-picker">
+      <button id="sel-team" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="team-options" disabled>Choose team</button>
+      <div id="team-menu" hidden>
+        <input id="team-search" type="search" role="combobox" aria-label="Search teams" aria-controls="team-options" aria-expanded="false" aria-autocomplete="list" placeholder="Search teams…" />
+        <div id="team-options" role="listbox" aria-label="Teams"></div>
+        <p id="team-empty" class="muted small" role="status" hidden>No teams match.</p>
+      </div>
+    </div>
     <select id="sel-week" title="Game"></select>
     <span class="spacer"></span>
     <span id="status" class="muted"></span>
@@ -172,6 +183,7 @@
             </details>
           </div>
           <p id="adv-note" class="muted small" hidden>No personnel or charting data for this game yet. Charting (motion, play action, box, blitzers…) covers 2022 onward and updates during the season; personnel, coverage, and players on the field cover 2016 onward and arrive after each season ends.</p>
+          <p id="college-data-note" class="muted small" hidden>College play-by-play: cfbfastR / SportsDataverse, with NCAA fallback selected automatically. EPA/WPA depend on the source. Full on-field lineups and NFL-style charting are not available.</p>
         </details>
         <div class="filter-footer">
           <div class="legend">
@@ -599,7 +611,7 @@
           <select id="set-end"><option value="stop">Stop</option><option value="advance">Auto-advance to next play</option><option value="loop">Loop</option></select>
         </label>
         <label>Slow-motion speeds <input id="set-speeds" type="text" placeholder="1, 0.5, 0.25" /></label>
-        <label>Default team <select id="set-team"></select></label>
+        <label>Default NFL team <select id="set-team"></select></label>
         <label>Appearance
           <select id="set-ui-theme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Match system</option></select>
         </label>
