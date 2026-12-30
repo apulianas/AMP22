@@ -9,6 +9,9 @@ const CUT_LEVELS = [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.1, 0.12, 0.15];
 const MIN_CUT_THRESHOLD = CUT_LEVELS[0];
 const STANDARD_CUT_THRESHOLD = 0.1;
 const MIN_GAP = 0.4;
+// A pair scores 3 for equal lengths and about 1 more for opposite camera angles, less for merged clips.
+const SETTLED_PAIR_SCORE = 3.2;
+const SETTLED_LENGTH_DIFFERENCE = 0.1;
 
 /** Duration-weighted orientation of [start, end) from finer, already classified clips. */
 function blendedOrient(fineClips, start, end) {
@@ -50,6 +53,20 @@ function validWeights(filmWeights) {
   return Array.isArray(filmWeights) && filmWeights.length > 0
     && filmWeights.every((w) => typeof w === 'number' && Number.isFinite(w) && w >= 0 && w <= 1)
     && filmWeights.some((w) => w > 0);
+}
+
+/**
+ * Clips whose pairing leaves room for a missed cut. A missed cut joins two clips, so the result stays
+ * unpaired or no longer matches the length and camera angle of the other half of its pair.
+ */
+function doubtfulClips(clips, pairs) {
+  const settled = new Set();
+  for (const { sideline, endzone, score } of pairs) {
+    const lengths = [sideline.end - sideline.start, endzone.end - endzone.start];
+    if (score < SETTLED_PAIR_SCORE || Math.abs(lengths[0] - lengths[1]) > SETTLED_LENGTH_DIFFERENCE * Math.max(...lengths)) continue;
+    for (const index of [...sideline.clips, ...endzone.clips]) settled.add(index);
+  }
+  return clips.filter((clip) => !settled.has(clip.index));
 }
 
 /** Scores one threshold by how well its film pairs line up with the play-by-play. */
@@ -104,4 +121,4 @@ function chooseCutThreshold({ candidates, fineClips, duration, filmWeights, minT
   };
 }
 
-module.exports = { CUT_LEVELS, MIN_CUT_THRESHOLD, STANDARD_CUT_THRESHOLD, blendedOrient, clipsAtThreshold, estimateClips, validWeights, chooseCutThreshold };
+module.exports = { CUT_LEVELS, MIN_CUT_THRESHOLD, STANDARD_CUT_THRESHOLD, blendedOrient, clipsAtThreshold, estimateClips, validWeights, chooseCutThreshold, doubtfulClips };

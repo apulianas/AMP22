@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 'use strict';
 
-// Benchmark-only instrumentation: production media commands remain unchanged.
+// Benchmark-only instrumentation: production media commands remain unchanged. Runs on macOS and Windows.
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const cp = require('node:child_process');
 const { performance } = require('node:perf_hooks');
+const { isDeepStrictEqual } = require('node:util');
+
+const windows = process.platform === 'win32';
 
 function options(argv) {
   const [file, ...rest] = argv;
@@ -17,6 +20,7 @@ function options(argv) {
     ['--filter-threads', 'filterThreads'], ['--hardware', 'hardware'],
     ['--scan-filter-threads', 'scanFilterThreads'],
     ['--seconds', 'seconds'], ['--start', 'start'], ['--analysis', 'analysis'], ['--samples', 'samples'],
+    ['--source', 'source'], ['--play-weights', 'playWeights'], ['--compare', 'compare'],
   ]);
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--batch') o.batch = true;
@@ -42,29 +46,75 @@ function options(argv) {
   if (o.mode === 'classify' && !o.analysis) throw new Error('--analysis is required for classification.');
   if (o.mode !== 'scan' && (o.seconds || o.start)) throw new Error('Window options require --mode scan.');
   if (o.mode === 'scan' && o.batch) throw new Error('Batch sampling requires classification.');
+  if ((o.playWeights || o.compare) && (o.mode !== 'full' || o.batch)) throw new Error('Play weights and comparison require a full run.');
   return o;
+}
+
+/** What two analyses of one film disagree on. Users see clips and pairs; candidates and angles only feed them. */
+function compareAnalyses(before, after) {
+  const span = ({ start, end }) => [start, end];
+  const clips = (a) => a.clips.map(span);
+  const pairs = (a) => a.pairs.map((p) => [span(p.sideline), span(p.endzone)]);
+  const known = new Map(before.candidates.map((c) => [c.time, c.score]));
+  const sameClips = isDeepStrictEqual(clips(before), clips(after));
+  return {
+    sameClips,
+    samePairs: isDeepStrictEqual(pairs(before), pairs(after)),
+    sameLinkedPlays: isDeepStrictEqual(before.tuning?.linked, after.tuning?.linked),
+    candidates: {
+      before: before.candidates.length,
+      after: after.candidates.length,
+      identical: after.candidates.filter((c) => known.get(c.time) === c.score).length,
+    },
+    largestAngleDifference: sameClips
+      ? Math.max(0, ...before.clips.map((c, i) => Math.abs((c.orient ?? 0) - (after.clips[i].orient ?? 0)))) : null,
+  };
+}
+
+/** Running media tools and AMP22 apps. Windows does not list a process's parent here. */
+function mediaJobs() {
+  const result = windows
+    ? cp.spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true })
+    : cp.spawnSync('/bin/ps', ['-axo', 'pid,ppid,comm'], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error('Could not check for competing jobs');
+  return result.stdout.split('\n').flatMap((line) => {
+    const m = windows ? /^"([^"]+)","(\d+)"/.exec(line) : /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+    if (!m) return [];
+    const job = windows ? { name: m[1], pid: Number(m[2]) } : { name: path.basename(m[3].trim()), pid: Number(m[1]), parent: Number(m[2]) };
+    return /^(?:ffmpeg|ffprobe|AMP22|Electron)(?:\.exe)?$/i.test(job.name) ? [job] : [];
+  });
+}
+
+function processorTimes() {
+  const times = os.cpus().map((c) => c.times);
+  const total = times.reduce((sum, c) => sum + Object.values(c).reduce((a, b) => a + b, 0), 0);
+  return { total, busy: total - times.reduce((sum, c) => sum + c.idle, 0) };
 }
 
 async function main() {
   const o = options(process.argv.slice(2));
+  const source = path.resolve(o.source || path.join(__dirname, '../src'));
+  const playWeights = o.playWeights ? JSON.parse(fs.readFileSync(o.playWeights, 'utf8')) : null;
+  const reference = o.compare ? JSON.parse(fs.readFileSync(path.join(o.compare, 'analysis.json'), 'utf8')) : null;
   const { ffmpegPath, ffprobePath } = require('../src/main/ffpaths');
+  // Another checkout may not have its dependencies installed, and both must use the same media tools.
+  process.env.A22_FFMPEG = ffmpegPath();
+  process.env.A22_FFPROBE = ffprobePath();
   const ffmpeg = ffmpegPath();
   const originalSpawn = cp.spawn;
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort());
   process.once('SIGTERM', () => controller.abort());
-  const processes = cp.execFileSync('/bin/ps', ['-axo', 'pid,comm'], { encoding: 'utf8' });
-  if (processes.split('\n').some((s) => /\/(?:ffmpeg|ffprobe|AMP22|Electron)$/.test(s.trim()))) {
-    throw new Error('Another media/app job is running. Stop it before benchmarking.');
-  }
+  if (mediaJobs().length) throw new Error('Another media/app job is running. Stop it before benchmarking.');
   const statBefore = fs.statSync(o.file);
   if (!statBefore.isFile()) throw new Error('Film must be a regular file');
   fs.mkdirSync(o.out, { recursive: false });
   const report = {
-    options: { ...o, file: path.basename(o.file), out: undefined, analysis: o.analysis && path.basename(o.analysis) },
+    options: Object.fromEntries(Object.entries({ ...o, out: undefined })
+      .map(([key, value]) => [key, ['file', 'analysis', 'playWeights', 'compare'].includes(key) && value ? path.basename(value) : value])),
     startedAt: new Date().toISOString(),
-    revision: cp.execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    mediaHash: crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '../src/main/media.js'))).digest('hex'),
+    revision: cp.spawnSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }).stdout.trim(),
+    mediaHash: crypto.createHash('sha256').update(fs.readFileSync(path.join(source, 'main/media.js'))).digest('hex'),
     host: { model: os.cpus()[0].model, cpus: os.cpus().length, memory: os.totalmem(), platform: os.release(), node: process.version },
     ffmpeg: cp.execFileSync(ffmpeg, ['-version'], { encoding: 'utf8' }).split('\n').slice(0, 3),
     film: { bytes: statBefore.size, mtimeMs: statBefore.mtimeMs },
@@ -73,34 +123,38 @@ async function main() {
   };
   let phase;
   let phaseStart;
+  let phaseTimes;
   function transition(name) {
-    if (phase) report.phases.push({ phase, seconds: (performance.now() - phaseStart) / 1000 });
+    const times = processorTimes();
+    if (phase) {
+      const systemCpuPercent = 100 * (times.busy - phaseTimes.busy) / Math.max(1, times.total - phaseTimes.total);
+      report.phases.push({ phase, seconds: (performance.now() - phaseStart) / 1000, systemCpuPercent });
+    }
     phase = name;
     phaseStart = performance.now();
+    phaseTimes = times;
     console.log(`${new Date().toISOString()} ${name}`);
   }
   const active = new Set();
   const timer = setInterval(() => {
     report.samples.push({ phase, seconds: (performance.now() - started) / 1000, load: os.loadavg(), freeMemory: os.freemem() });
-    const snapshot = cp.spawnSync('/bin/ps', ['-axo', 'pid,ppid,comm'], { encoding: 'utf8' });
-    if (snapshot.status !== 0) {
-      report.interference.push({ phase, error: 'Could not check for competing jobs' });
+    let jobs;
+    try { jobs = mediaJobs(); } catch (e) {
+      report.interference.push({ phase, error: e.message });
       controller.abort();
       return;
     }
-    for (const line of snapshot.stdout.split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
-      if (m && /\/(?:ffmpeg|ffprobe|AMP22|Electron)$/.test(m[3]) && !active.has(Number(m[2]))) {
-        report.interference.push({ phase, seconds: (performance.now() - started) / 1000, pid: Number(m[1]), command: path.basename(m[3]) });
-        controller.abort();
-      }
+    // On macOS each tool runs under /usr/bin/time, so the child this script started is its parent.
+    for (const job of jobs.filter(({ pid, parent }) => !active.has(windows ? pid : parent))) {
+      report.interference.push({ phase, seconds: (performance.now() - started) / 1000, pid: job.pid, command: job.name });
+      controller.abort();
     }
-  }, 2000);
+  }, windows ? 15000 : 2000); // Listing processes takes longer on Windows.
   const started = performance.now();
   cp.spawn = (cmd, inputArgs, spawnOptions) => {
     const args = [...inputArgs];
     const isScan = cmd === ffmpeg && args.includes('-skip_frame');
-    const isGrab = cmd === ffmpeg && args.includes('rawvideo');
+    const isGrab = cmd === ffmpeg && args.includes('rawvideo') && args.includes('-frames:v');
     if (isScan || isGrab) {
       for (let i = args.length - 1; i >= 0; i--) {
         if (args[i] !== '-i') continue;
@@ -130,11 +184,17 @@ async function main() {
       args: args.map((s) => s === o.file ? '<film>' : s), frames: [],
     };
     report.commands.push(record);
+    if (windows && cmd === ffmpeg) {
+      // Windows has no `time`; FFmpeg reports its own processor time, but only at the info log level.
+      args.unshift('-benchmark');
+      const level = args.indexOf('-v') + 1;
+      if (level && args[level] === 'error') args[level] = 'info';
+    }
     const t = performance.now();
-    const child = originalSpawn('/usr/bin/time', ['-p', cmd, ...args], spawnOptions);
+    const child = windows ? originalSpawn(cmd, args, spawnOptions) : originalSpawn('/usr/bin/time', ['-p', cmd, ...args], spawnOptions);
     active.add(child.pid);
     const kill = child.kill.bind(child);
-    child.kill = (signal) => {
+    if (!windows) child.kill = (signal) => {
       // Killing time alone would leave its FFmpeg child decoding after cancellation.
       if (child.exitCode === null && child.signalCode === null) {
         const children = cp.spawnSync('/bin/ps', ['-o', 'pid=', '-P', String(child.pid)], { encoding: 'utf8' });
@@ -152,10 +212,12 @@ async function main() {
       active.delete(child.pid);
       record.seconds = (performance.now() - t) / 1000;
       record.code = code;
-      const m = /real\s+([\d.]+)\s+user\s+([\d.]+)\s+sys\s+([\d.]+)/.exec(stderr);
+      // AMP22 stops FFmpeg itself when a film turns out to suit a full scan better.
+      record.stopped = child.killed && !controller.signal.aborted;
+      const m = windows ? /bench: utime=([\d.]+)s stime=([\d.]+)s/.exec(stderr) : /real\s+[\d.]+\s+user\s+([\d.]+)\s+sys\s+([\d.]+)/.exec(stderr);
       if (m) {
-        record.userSeconds = Number(m[2]);
-        record.systemSeconds = Number(m[3]);
+        record.userSeconds = Number(m[1]);
+        record.systemSeconds = Number(m[2]);
       }
       if (isGrab) {
         const bytes = Buffer.concat(buffers);
@@ -169,22 +231,16 @@ async function main() {
     return child;
   };
   // media captures spawn at load time; patching is confined to this CLI process.
-  const pairing = require('../src/shared/pairing');
-  const originalPairClips = pairing.pairClips;
-  pairing.pairClips = (...args) => {
-    transition('pair');
-    return originalPairClips(...args);
-  };
-  const media = require('../src/main/media');
-  const scenes = require('../src/shared/scenes');
-  const orientation = require('../src/shared/orientation');
-  const { pairClips } = require('../src/shared/pairing');
+  const media = require(path.join(source, 'main/media'));
+  const scenes = require(path.join(source, 'shared/scenes'));
+  const orientation = require(path.join(source, 'shared/orientation'));
+  const { pairClips } = require(path.join(source, 'shared/pairing'));
   const signal = controller.signal;
   let analysis;
   try {
     if (o.mode === 'full' && !o.batch) {
       analysis = await media.analyzeFilm(o.file, {
-        signal, cutThreshold: 0.1,
+        signal, cutThreshold: 0.1, filmWeights: playWeights,
         onProgress: (p) => { if (p.phase !== phase) transition(p.phase); },
       });
     } else if (o.mode === 'scan') {
@@ -231,10 +287,12 @@ async function main() {
       analysis.pairs = pairClips(analysis.clips);
     }
     if (phase !== 'done') transition('done');
-    if (report.commands.some((c) => c.code !== 0)) throw new Error('A media subprocess failed; see metrics.json');
+    if (report.commands.some((c) => c.code !== 0 && !c.stopped && !c.args.includes('-version'))) throw new Error('A media subprocess failed; see metrics.json');
     if (report.commands.some((c) => c.bytes !== undefined && c.bytes !== Number(c.args[c.args.indexOf('-frames:v') + 1]) * 320 * 180)) {
       throw new Error('Incomplete orientation frame output; see metrics.json');
     }
+    report.result = { candidates: analysis.candidates.length, clips: analysis.clips?.length, pairs: analysis.pairs?.length, linkedPlays: analysis.tuning?.linked };
+    if (reference) report.comparison = compareAnalyses(reference, analysis);
     const after = fs.statSync(o.file);
     if (after.size !== statBefore.size || after.mtimeMs !== statBefore.mtimeMs) throw new Error('Source film changed during benchmark');
     fs.writeFileSync(path.join(o.out, 'analysis.json'), JSON.stringify(analysis));
@@ -252,9 +310,12 @@ async function main() {
       p.cpuPercent = p.cpuSeconds / p.seconds * 100;
     }
     fs.writeFileSync(path.join(o.out, 'metrics.json'), JSON.stringify(report, null, 2));
-    console.log(JSON.stringify({ seconds: report.seconds, phases: report.phases, error: report.error }));
+    console.log(JSON.stringify({ seconds: report.seconds, phases: report.phases, result: report.result, comparison: report.comparison, error: report.error }, null, 2));
+  }
+  if (report.comparison && !(report.comparison.sameClips && report.comparison.samePairs && report.comparison.sameLinkedPlays)) {
+    throw new Error('This run found different clips or pairs than the one it was compared with.');
   }
 }
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exitCode = 1; });
-module.exports = { options };
+module.exports = { options, compareAnalyses };

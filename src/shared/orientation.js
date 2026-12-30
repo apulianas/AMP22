@@ -1,14 +1,19 @@
 'use strict';
 
+const DIRECTION_BINS = 12; // 15 degrees each, over 180 degrees
+const DIRECTION_SLOPES = [15, 30, 45, 60, 75].map((degrees) => Math.tan((degrees * Math.PI) / 180));
+
 /**
  * Edge-orientation features of a grayscale frame. End zone shots are dominated by
  * horizontal yard lines; sideline shots by vertical/diagonal ones.
  * score = (horizontalEdges - verticalEdges) / allEdges, in [-1, 1]; higher = more "end zone".
+ * directions = share of edges in each 15-degree gradient direction.
  */
 function features(gray, w, h, { magThreshold = 60, ratio = 2, margin = 0.08 } = {}) {
   let hc = 0;
   let vc = 0;
   let dc = 0;
+  const directions = new Array(DIRECTION_BINS).fill(0);
   const x0 = Math.max(1, Math.floor(w * margin));
   const x1 = Math.min(w - 1, w - Math.floor(w * margin));
   const y0 = Math.max(1, Math.floor(h * margin));
@@ -24,10 +29,16 @@ function features(gray, w, h, { magThreshold = 60, ratio = 2, margin = 0.08 } = 
       if (ay > ratio * ax) hc++;
       else if (ax > ratio * ay) vc++;
       else dc++;
+      let bin = 0;
+      while (bin < DIRECTION_SLOPES.length && ay > DIRECTION_SLOPES[bin] * ax) bin++;
+      directions[gx * gy < 0 ? DIRECTION_BINS - 1 - bin : bin]++;
     }
   }
   const total = hc + vc + dc;
-  return { horizontal: hc, vertical: vc, diagonal: dc, edges: total, score: total ? (hc - vc) / total : 0 };
+  return {
+    horizontal: hc, vertical: vc, diagonal: dc, edges: total, score: total ? (hc - vc) / total : 0,
+    directions: total ? directions.map((n) => n / total) : directions,
+  };
 }
 
 function clamp(v, lo, hi) {

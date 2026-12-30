@@ -1,11 +1,191 @@
-# Single-file analysis performance on Apple M1 Pro
+# Film analysis performance
+
+How AMP22 finds every play in a full game of film, what makes it fast, how the results were checked, and
+what was not measured. The newest work is first.
+
+## Selective scanning, measured on Windows
+
+Measured December 29, 2026, against commit `dda053f` (AMP22 2.0.0).
+
+| Full-game analysis | Original | Now | Change |
+|---|---:|---:|---:|
+| Elapsed, average of two runs | 1,409 s (23 min 29 s) | 241 s (4 min 1 s) | **5.9 times faster** |
+| FFmpeg processor time | 7,755 s | 1,276 s | 84% less |
+| Film decoded in full | 100% | 29% | |
+| Cut candidates (time and score) | 463 | 463 | Identical |
+| Clips and camera pairs (start and end) | 390 and 188 | 390 and 188 | Identical |
+| Play links, automatic detection | 184 of 184 expected | 184 of 184 expected | Identical |
+
+### What changed
+
+1. **Keyframes rule out most of the film.** AMP22 first decodes only the keyframes, one every two seconds
+   here, as 320×180 grayscale samples. That takes 13 s for the whole game. Panning and zooming keep the same
+   mix of line directions and change the picture gradually; a cut to another camera changes one or both
+   sharply. `src/shared/continuity.js` adds the two changes together and skips stretches that stay below a limit.
+2. **Only suspicious stretches are decoded.** Up to eight FFmpeg processes each decode one stretch from its
+   keyframe and score it with the same filter as before. A score depends on the two frames before it, so
+   when the first frame after a keyframe scores high, the stretch before it is decoded as well. The end of
+   the film is always decoded, and so is the start of a film that was cut without re-encoding, because its
+   first keyframe is hidden.
+3. **Clips that do not pair up are scanned in full.** A missed cut joins two clips, which leaves one unpaired
+   or makes the halves of a pair differ in length or camera angle. AMP22 decodes everything it skipped inside
+   such clips and matches again, until nothing doubtful is left unscanned.
+4. **A scaler without slow instructions.** Shrinking frames to 64×36 cost as much processor time as decoding
+   them. FFmpeg's AVX2 scaler uses gather instructions, which Intel's 2023 security microcode made much slower
+   on 6th- to 11th-generation processors. `-cpuflags +slowgather` selects FFmpeg's other scaler, whose output
+   is identical byte for byte.
+5. **Camera angles come from the keyframes already decoded** when one is close enough to the 35% and 65%
+   points of a clip, instead of starting FFmpeg twice per clip (808 times for this film).
+
+Films whose keyframes average less than 0.25 s or more than 12 s apart, and films with stretches that cannot
+be read separately, are scanned in full as before, with the faster scaler. Existing analyses are not redone.
+
+### Machine, film, and conditions
+
+| Item | Value |
+|---|---|
+| Machine | Intel Core i7-1185G7 laptop (4 cores, 8 threads, microcode 0xBE), 32 GB RAM, Windows 11 Pro, AC power, Balanced plan, Microsoft Defender real-time protection on |
+| Runtime | Node 26.15.0; bundled FFmpeg and FFprobe 6.1.1 |
+| Film | 2026 week 16 Browns at Ravens All-22, 6,041,169,857 bytes (5.6 GiB), 5,926 s |
+| Encoding | 1920×1080 H.264 at 60000/1001 fps, a keyframe every 120 frames, no B-frames |
+| Play-by-play | 188 plays for `2026_16_CLE_BAL`, 184 certain to be on film; automatic play-cut detection |
+
+Every frame of this film depends on the one before it, so `-skip_frame noref`, the original scan's only
+shortcut, skipped nothing. The laptop also throttled: during the original scan the reported processor
+performance swung between about 125% and 13% of its base speed. Doing less work therefore matters more here
+than running more of it at once.
+
+| Run, in order | Probe | Scan | Classify or double-check | Total | FFmpeg processor time |
+|---|---:|---:|---:|---:|---:|
+| Original 1 | 0.1 | 1,217.5 | 165.3 | 1,382.8 | Not recorded |
+| Original with only the scaler changed | 0.1 | 788.9 | 152.8 | 941.8 | Not recorded |
+| Original 2 | 0.1 | 1,270.6 | 165.1 | 1,435.8 | 7,755.3 |
+| Now 1 | 0.1 | 231.0 | 9.6 | 240.8 | 1,282.9 |
+| Now 2 | 0.1 | 237.8 | 3.0 | 241.0 | 1,268.1 |
+
+Times are seconds, with at least 90 s of idle time before each run. Runs of nearly finished code before and
+after "Original 2" took 240.0 and 248.6 s and are not averaged in. The page cache was not controlled, and
+normal desktop and remote-access software kept running (10–20% processor use when idle). The scaler change
+alone gave results identical in every field, including camera angles. In the running app, analyzing the same
+film took 250.8 s and gave the same clips, pairs, and play links.
+
+### Does skipping lose anything?
+
+Clip boundaries, pairs, and play links are what users see, and all of them are identical. The measured camera
+angles differ by 0.016 on average (0.18 at most, on a scale of -1 to 1) because they come from nearby frames;
+sideline and end zone clips remain as clearly separated as before.
+
+To test the limit itself, every frame's exact score was recorded once, and the selection was replayed against
+that record with other limits, including unreasonable ones. The app uses 1.5; the smallest change at any clip
+boundary was 2.0.
+
+| Limit | Decoded at first | Decoded in total | Pairs without the double-check | Pairs with it | Play links with it |
+|---:|---:|---:|---:|---:|---|
+| 1.2 | 39.6% | 40.5% | 188 | 188 | All identical |
+| **1.5** | 28.4% | 29.4% | 188 | 188 | All identical |
+| 2.0 | 19.2% | 20.4% | 188 | 188 | All identical |
+| 2.5 | 14.6% | 34.0% | 169 | 188 | All identical |
+| 3.0 | 8.7% | 74.1% | 106 | 188 | All identical |
+| 4.0 | 1.5% | 99.2% | 18 | 188 | All identical |
+
+From 2.25 up, one stray cut inside an otherwise well-matched pair goes unnoticed, so one clip ends about a
+second later than in a full scan.
+
+### Other encodings
+
+The same footage was re-encoded to resemble other recorders, and each file was analyzed by the original and
+the new code. Clips and pairs were identical for every file with automatic detection. The files in the second
+table were also compared at a fixed threshold, with the same result.
+
+Typical play, the first 492 s (15 plays), automatic detection, two runs each:
+
+| Encoding | Original | Now | Speedup |
+|---|---:|---:|---:|
+| Original recording | 94.0 / 100.5 s | 13.7 / 14.7 s | 6.8 times |
+| H.264, Intel hardware encoder, 250-frame keyframe interval, B-frames | 84.2 / 75.1 s | 18.3 / 17.5 s | 4.4 times |
+| HEVC, Intel hardware encoder, 120-frame keyframe interval, B-frames | 99.8 / 102.9 s | 18.6 / 19.8 s | 5.3 times |
+
+The hardest four minutes, with several stray cuts that keep clips from pairing up, automatic detection, one
+run each:
+
+| Encoding | Original | Now | Speedup |
+|---|---:|---:|---:|
+| Original stream in an MKV file | 59.4 s | 20.6 s | 2.9 times |
+| H.264, keyframe every 0.5 s | 50.0 s | 8.2 s | 6.1 times |
+| H.264, constant bitrate, low delay, keyframe every 4 s | 62.5 s | 20.2 s | 3.1 times |
+| H.264, keyframes on cuts and at least every 4 s, B-frames | 61.6 s | 23.4 s | 2.6 times |
+| H.264, keyframe every 8 s, B-frames | 87.4 s | 56.9 s | 1.5 times |
+| H.264, 720p at 30 fps, keyframe every 2 s, B-frames | 24.0 s | 10.0 s | 2.4 times |
+| H.264, 720p at 30 fps, x264 defaults | 26.5 s | 18.7 s | 1.4 times |
+| HEVC, keyframe every 2 s, B-frames | 41.6 s | 11.4 s | 3.6 times |
+| H.264, variable frame rate with gaps, B-frames | 53.7 s | 34.4 s | 1.6 times |
+| H.264, timestamps starting at 7.3 s, B-frames | 54.7 s | 19.1 s | 2.9 times |
+| H.264, picture starting 1.5 s after the sound | 46.9 s | 9.4 s | 5.0 times |
+| Original stream cut without re-encoding (a different four minutes) | 55.5 s | 12.6 s | 4.4 times |
+| *Scanned in full:* H.264 with open keyframe groups | 43.8 s | 38.5 s | 1.1 times |
+| *Scanned in full:* H.264, keyframe every 30 s | 188.6 s | 162.2 s | 1.2 times |
+| *Scanned in full:* H.264, only keyframes (one minute) | 10.4 s | 6.0 s | 1.7 times |
+
+Films with frequent keyframes and none of the skippable B-frames that already helped the original scan gain
+the most. In two of these files the scan skipped 2 of 164 and 1 of 98 candidates; all three scored below the
+sensitivity that automatic detection chose, so no clip changed.
+
+Keyframe times needed care. When FFmpeg skips packets in an MP4 file with B-frames, it loses track of how
+later frames are reordered for display and reports keyframes up to several frames off (0.55 s in the
+variable-frame-rate file). AMP22 looks up the exact times with FFprobe, which takes about a second for a full
+game.
+
+### Tried and not used
+
+| Experiment | Result |
+|---|---|
+| Direct3D 11 or DXVA2 decoding | Identical frames and about 20 times less processor time to decode, but copying frames back limited it to 93–210 fps, versus 560–690 fps for decoding and scaling in software |
+| Intel Quick Sync decoding with GPU scaling | 690–800 fps, but only on Intel graphics, and the scaled pixels differ |
+| Compressed frame sizes to find cuts | Ordinary frames of this recording vary too much in size |
+| Matching keyframes after shifting for camera movement, or comparing their colors | Separated cuts from pans no better, or worse, than the two changes used |
+| The scaler flag for clip exports and player tracking | Identical output, 0–5% faster; not worth changing |
+
+### Limits of these measurements
+
+- One game, one laptop. The re-encoded files share its footage. AMD, NVIDIA, and newer Intel systems, hard
+  disks, and Macs were not measured.
+- The limit was chosen on this film. On other film a cut could fall below it; the double-check is there to
+  find it, at the cost of decoding more.
+- Macs use the same selective scan, and Intel Macs the same scaler setting. Gather instructions exist only on
+  Intel and AMD processors, so Apple silicon is not affected.
+
+### Reproducing the measurements
+
+Close AMP22 and other video tools first; the benchmark stops if it finds any running. In PowerShell:
+
+```powershell
+npm ci
+git worktree add ..\amp22-before dda053f
+$film = "$HOME\Videos\a22vBrowns.mp4"
+$results = New-Item -ItemType Directory "$env:TEMP\amp22-performance"
+
+node scripts\benchmark-film.js $film --source ..\amp22-before\src --out "$results\before"
+node scripts\benchmark-film.js $film --compare "$results\before" --out "$results\after"
+```
+
+`--compare` reports what differs and fails if clips, pairs, or linked plays do. Add
+`--play-weights weights.json` to both commands to follow the app's automatic play-cut detection: a JSON array
+with one number per play in game order, `1` if it should be on film, `0.5` for a penalty before the snap, and
+`0` for anything else. Each results folder must be new. It holds `analysis.json` and `metrics.json`, which
+contain the film's location, so keep them private. On macOS the same options work with `/` paths.
+
+## Earlier experiments on Apple M1 Pro
+
+These measurements predate selective scanning. They describe a scan of every frame, which AMP22 now uses only
+as a fallback, and `-filter_threads 2` now applies to it on every platform. To repeat them, check out commit
+`f65a0fe`.
 
 Measured November 6, 2026, starting from clean AMP22 0.5.0 commit
 `6bec5f34df70fa63d8214507e914954d00456639` in an isolated worktree.
 [PR #13](https://github.com/apulianas/AMP22/pull/13) was reference material only:
 none of its processing changes were imported, and it remains unmerged.
 
-## Recommendation and retained change
+### Recommendation and retained change
 
 Retain **`-filter_threads 2` on the scene-scan filter graph only, on native
 Apple Silicon macOS**. Keep automatic decoder threading, individual orientation
@@ -24,7 +204,7 @@ No decoder cap, batching, hardware acceleration, queue redesign, new setting,
 cache invalidation, playback change, or single-file progressive loading ships
 with this change.
 
-## Machine, inputs, and measurement conditions
+### Machine, inputs, and measurement conditions
 
 | Item | Value |
 |---|---|
@@ -73,7 +253,7 @@ two seconds and cancels an interfered run. Both clean Saints runs recorded
 zero detected interference. This conservative detector may also refuse an
 unrelated idle Electron app; it does not terminate someone else's job.
 
-## Full-game measurements
+### Full-game measurements
 
 All phase times below are seconds; pairing is milliseconds. Total includes
 small harness/serialization overhead. The first six rows used byte-identical
@@ -118,9 +298,9 @@ For completeness, the quarantined/exploratory Saints block was:
 The supplied earlier 271.34 s baseline and 750.66 s PR #13 measurement are
 historical exploratory observations, not controls pooled into these results.
 
-## Isolated staged experiments
+### Isolated staged experiments
 
-### Decoder threads, then filter threads
+#### Decoder threads, then filter threads
 
 Two nominal 180-second scan windows started at 0 and 2,400 s in the original
 Bengals file. Thread-count order was reversed in the second window. Except for
@@ -149,7 +329,7 @@ Automatic decoding is at least as good as the sensible explicit counts tested.
 The modest filter=2 signal was the only scan change advanced to full-game
 confirmation. Do not confuse **filter threads** with **decoder threads**.
 
-### Orientation extraction, independently of scanning
+#### Orientation extraction, independently of scanning
 
 Each trial classified the same 40 clips distributed across the full game
 (`floor(i * 302 / 40)`, i=0..39), using the baseline cut boundaries, four clip
@@ -182,7 +362,7 @@ signal, below the observed full-game classification variation; they were not
 promoted or claimed as improvements. Every staged extraction produced exactly
 the same 80 raw grayscale-frame hashes and all 40 orientation scores.
 
-### VideoToolbox and CPU-frame transfers
+#### VideoToolbox and CPU-frame transfers
 
 The bundled binary advertises VideoToolbox. Both of these working paths were
 tested against the best CPU configuration, with the original CPU-only filters:
@@ -209,7 +389,7 @@ Both hardware paths preserved all window candidates and all 80 sampled frame
 hashes/orientation scores. They are compatible here but substantially slower.
 There was no reason to spend full-game runs on these rejected paths.
 
-## Correctness, application behavior, and remaining limitations
+### Correctness, application behavior, and remaining limitations
 
 | Comparison | Result |
 |---|---|
@@ -270,7 +450,7 @@ change with no new UI or controls. Private validation captures were taken only
 from the real running app and real game film, not used as replacement product
 screenshots or as proof that all automatic links are correct.
 
-## Reproducing the measurements
+### Reproducing the measurements
 
 Install locked dependencies with `npm ci`. On this Mac, set the source and a
 fresh parent output directory (never place outputs over an original recording):
@@ -295,8 +475,8 @@ Each output directory must be new. `analysis.json` contains the results;
 source code hash, startup/cache notes, and interference diagnostics. Keep
 these local: reports/analysis contain the source file path. Do not run tests,
 exports, another AMP22 instance, or other analysis during a measurement.
-The harness deliberately refuses/cancels competing media/app jobs. It uses
-macOS `/usr/bin/time` and `ps`; it is not a Windows benchmark runner.
+The harness deliberately refuses/cancels competing media/app jobs. At that
+commit it uses macOS `/usr/bin/time` and `ps` and does not run on Windows.
 
 Compare full results and every sampled frame, excluding only volatile analysis
 metadata such as creation time:
