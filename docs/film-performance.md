@@ -3,6 +3,94 @@
 How AMP22 finds every play in a full game of film, what makes it fast, how the results were checked, and
 what was not measured. The newest work is first.
 
+## Hardware decoding alongside the processor, measured on Windows
+
+Measured December 30, 2026, at commit `f0c461e`, against commit `803a90f` (AMP22 2.1.0).
+
+**Extra hardware workers did not make the analysis clearly faster on this laptop, so Windows still decodes with
+the processor only.** The raised limit described in the next section did: the analysis takes 27% less time than
+in 2.1.0.
+
+| Full-game analysis, 2026 week 16 Browns | Elapsed, each run | Average | FFmpeg processor time | Decoded in hardware |
+|---|---:|---:|---:|---:|
+| 2.1.0 | 247.2 / 262.3 s | 254.8 s | 1,249 s | |
+| **Now, no hardware workers** | 180.9 / 197.4 / 173.1 / 187.9 s | **184.8 s** | 899 s | |
+| 2 Direct3D 11 workers | 179.1 / 185.4 / 177.8 / 179.1 s | 180.4 s | 822 s | 20% |
+| 4 Direct3D 11 workers | 194.3 / 176.2 / 194.6 / 174.1 s | 184.8 s | 768 s | 33% |
+| 6 Direct3D 11 workers | 200.6 / 185.8 s | 193.2 s | 767 s | 41% |
+| 2 Quick Sync workers | 208.1 s | 208.1 s | 926 s | 10% |
+| 4 Quick Sync workers | 217.2 / 195.7 s | 206.5 s | 884 s | 18% |
+| 6 Quick Sync workers | 227.9 s | 227.9 s | 903 s | 22% |
+
+"Decoded in hardware" is the hardware workers' share of the 1,259 s of film that was decoded in full.
+
+Every run found the same 390 clips, 188 pairs, and 184 play links as 2.1.0. All 18 runs of the new code also
+agreed on every cut candidate and camera angle. The raised limit skips one of the 463 candidates that 2.1.0
+found; its score (0.0398) is below the sensitivity chosen for this film (0.04).
+
+Two Direct3D 11 workers averaged 4.4 s less than none, but identical runs without any differed by up to 24 s.
+Leaving out other programs, the analysis used 3% less processor time in total with two of them, 7% less with
+four, and 4–8% more with Quick Sync workers.
+
+### Why it does not help here
+
+1. **Most stretches are short.** Of the 468 stretches decoded, 359 are about two seconds long, a single keyframe
+   interval, and each one starts FFmpeg again. Decoding a single frame that way took 0.1 s in software, 0.2 s with
+   Direct3D 11, and 0.7 s with Quick Sync.
+2. **Copying frames back is slow**, except with Quick Sync's own decoder:
+
+   | One FFmpeg process, with nothing else decoding | Frames per second | Processor time per frame |
+   |---|---:|---:|
+   | Software, one thread | 183–219 | 4.5–5.3 ms |
+   | Direct3D 11, `-hwaccel d3d11va` | 129–166 | 2.8–5.0 ms |
+   | DXVA2, `-hwaccel dxva2` | 153–180 | 3.3–4.3 ms |
+   | Quick Sync, `-hwaccel qsv -hwaccel_output_format nv12` | 154–171 | 8.6–9.5 ms |
+   | Quick Sync, `-c:v h264_qsv` | 713–741 | 1.8 ms |
+
+   All of them gave exactly the same scene scores as software, byte for byte, for every frame of three one-minute
+   stretches from the start, middle, and end of the film (10,890 frames).
+3. **The processor is already full.** Eight software workers use all eight logical processors. During the analysis
+   a Direct3D 11 worker reached only 30–54 frames per second, and each software worker slowed down from about 59
+   to 32–51.
+
+The Quick Sync runs in the first table used a temporary copy of AMP22 with `-c:v h264_qsv`. `A22_HW_DECODERS` cannot
+select that decoder: with `qsv`, FFmpeg leaves the frames in graphics memory, where the scaler cannot read them, and
+AMP22 falls back to software.
+
+### A lead, not used: many stretches per Quick Sync process
+
+In a separate test outside AMP22, FFmpeg's concat demuxer handed the same 468 stretches to a few long-running Quick
+Sync processes. It covers only decoding and shrinking frames, not the rest of the analysis.
+
+| Decoding and shrinking the 468 stretches | Elapsed | FFmpeg processor time |
+|---|---:|---:|
+| Eight software workers, one process per stretch | 170.0 / 164.9 s | 798 / 806 s |
+| 2 Quick Sync processes | 95.7 s | 191 s |
+| 4 Quick Sync processes | 80.7 s | 260 s |
+| 6 Quick Sync processes | 74.9 s | 269 s |
+
+All 75,687 shrunken frames were identical to software's. To use this, AMP22 would have to work out each frame's
+original time and start scoring afresh at each stretch, and only PCs with Intel graphics would gain. Films with
+B-frames would need more care: Quick Sync ignores `-skip_frame noref`, so it scored 1,200 frames of a test clip where
+software and Direct3D 11 scored 610.
+
+### Machine and conditions
+
+The laptop, film, and play weights are the ones in
+[Selective scanning, measured on Windows](#selective-scanning-measured-on-windows), with Intel Iris Xe graphics
+(driver 32.0.101.7026), AC power, and the Balanced plan. Worker counts went up and then back down, with at least
+95 s of idle time before each run. Every run averaged 86–89 °C, and the reported processor performance fell below
+20% of base speed at times. Normal desktop and remote-access software kept running. It used 2.0 to 3.1 of the
+8 logical processors in the ten runs where this was recorded, usually more in the slower ones. The page cache was not
+controlled.
+
+### Not measured
+
+- Other games, HEVC, and other encodings with hardware workers on Windows.
+- AMD, NVIDIA, and other Intel graphics; PCs with more cores or better cooling; battery power.
+- Playing film in AMP22 while hardware workers run.
+- A gain of a few percent from Direct3D 11. It is possible, but too small to tell from the differences between runs.
+
 ## Media engine decoding and a calibrated limit, measured on Apple silicon
 
 Measured December 30, 2026, against commit `803a90f` (AMP22 2.1.0).
@@ -91,8 +179,9 @@ $env:A22_HW_DECODERS = "4:d3d11va"
 node scripts\benchmark-film.js $film --compare "$results\before" --out "$results\d3d11va"
 ```
 
-The benchmark records this setting. Windows was not measured. Direct3D 11 was slower than software as a
-replacement, but it may still help as an addition. The comparison must still show identical clips and pairs.
+The benchmark records this setting. The comparison must still show identical clips and pairs. On a 4-core Windows
+laptop, extra workers did not clearly help; see
+[the Windows measurements](#hardware-decoding-alongside-the-processor-measured-on-windows).
 
 ## Selective scanning, measured on Windows
 
