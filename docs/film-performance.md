@@ -31,7 +31,8 @@ with the same plays. AMP22 2.1.0 took 250.8 s there.
 
 The settings ran in order and then back again, with at least 95 s of idle time before each run. Normal desktop and
 remote-access software kept using 2.2 to 3.6 of the 8 logical processors. Commands and conditions were otherwise the
-same as in the section below.
+same as in the section below. The processor alone was faster there (184.8 s) because of the conditions, not the code:
+taking turns on six minutes of film, the new code averaged 28.0 s and that version 29.9 s, over eight runs each.
 
 ### What changed
 
