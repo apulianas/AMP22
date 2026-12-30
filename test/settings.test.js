@@ -50,6 +50,12 @@ test('cut detection defaults to automatic and keeps a valid manual threshold', (
   assert.equal(s.mergeSettings({ cutThreshold: 0.01 }).cutThreshold, 0.1);
 });
 
+test('film decoding follows the hardware test unless graphics hardware is turned off', () => {
+  assert.equal(s.mergeSettings({}).filmDecoding, 'auto');
+  assert.equal(s.mergeSettings({ filmDecoding: 'processor' }).filmDecoding, 'processor');
+  assert.equal(s.mergeSettings({ filmDecoding: 'qsv' }).filmDecoding, 'auto');
+});
+
 test('appearance, text size, and sidebar width validate and round-trip', () => {
   const saved = s.mergeSettings({ uiTheme: 'light', textScale: 1.1, sidebarWidth: 480 });
   assert.deepEqual(

@@ -41,7 +41,7 @@ function renderer() {
   vm.runInContext(`
     updateSelection = () => {};
     selectPlay = (i) => { S.curPlay = i; };
-    globalThis.renderer = { S, teamsList, derivePlays, renderList, navPlay, renderAdvancedFilters, setAdvancedChoice, removePlayerFilter, renderInfo, popAngle, updateAngleButtons, renderUpdate, checkUpdates, closeUpdate, handleKeydown, renderFilmSetup, refreshParticipation, chooseFilterPreset, saveFilterPreset, filterChoiceCount, renderFilterCounts, clearAllFilters, renderOffenseOptions, selectFirstLinked, filmWeightsFor, filmCoverage, checkFilmCoverage, syncFilterControls, setResultFilter, prepareAnalysisEntry, renderDurationSuggestion, applyDurationSuggestion, saveDurationPreference, exportSelection, trimmedExportClips, currentSnapClip, clipSnap, saveClipSnap, renderFilmSnap, learnExportPreferences, ADV_CHOICES, choiceOptions };
+    globalThis.renderer = { S, teamsList, derivePlays, renderList, navPlay, renderAdvancedFilters, setAdvancedChoice, removePlayerFilter, renderInfo, popAngle, updateAngleButtons, renderUpdate, checkUpdates, closeUpdate, handleKeydown, renderFilmSetup, refreshParticipation, chooseFilterPreset, saveFilterPreset, filterChoiceCount, renderFilterCounts, clearAllFilters, renderOffenseOptions, selectFirstLinked, filmWeightsFor, filmCoverage, checkFilmCoverage, syncFilterControls, setResultFilter, prepareAnalysisEntry, renderDurationSuggestion, applyDurationSuggestion, saveDurationPreference, exportSelection, trimmedExportClips, currentSnapClip, clipSnap, saveClipSnap, renderFilmSnap, learnExportPreferences, describeHardwareTest, renderHardwareTest, ADV_CHOICES, choiceOptions };
   `, context);
   const api = context.renderer;
   api.S.settings = { keyPlays: {}, skipNoFilm: false };
@@ -1247,6 +1247,52 @@ test('single-play export names retain game numbering and selected-team possessio
     assert.equal(requests.at(-1)?.suggestedName, `BAL-${possession}-${index + 1}-2-7.mp4`);
     assert.equal('playNumber' in requests.at(-1).clips[0], false);
   }
+});
+
+test('hardware test results name the method in use and everything that was tried', () => {
+  const r = renderer();
+  const describe = (status) => JSON.parse(JSON.stringify(r.describeHardwareTest(status)));
+  const quickSync = [3, 6].map((count) => ({ decoder: 'qsv', name: 'Intel Quick Sync', count, speed: count === 6 ? 1.88 : 1.6 }));
+  const nvidia = { decoder: 'cuvid', name: 'NVIDIA NVDEC', problem: 'unavailable', detail: 'Cannot load nvcuvid.dll' };
+  const faster = describe({ testedAt: '2026-12-30T18:00:00Z', choice: { decoder: 'qsv', count: 6 }, results: [...quickSync, nvidia] });
+  assert.match(faster.text, /^Intel Quick Sync with the processor is 1\.9 times as fast as the processor alone\. Tested /);
+  assert.deepEqual(faster.rows, [
+    ['Processor only', '1.0 times'],
+    ['Intel Quick Sync, 3 decoders', '1.6 times'],
+    ['Intel Quick Sync, 6 decoders', '1.9 times · chosen'],
+    ['NVIDIA NVDEC', 'Not available on this computer'],
+  ]);
+  const alone = describe({ testedAt: '2026-12-30T18:00:00Z', choice: { decoder: null, count: 0 }, results: [{ ...nvidia, problem: 'different' }] });
+  assert.match(alone.text, /^The processor alone is fastest/);
+  assert.deepEqual(alone.rows, [['Processor only', '1.0 times · chosen'], ['NVIDIA NVDEC', 'Not used: its frames differ from the processor’s']]);
+  assert.match(describe({ startedAt: '2026-12-30T18:00:00Z' }).text, /never finished/);
+  assert.match(describe({ testedAt: '2026-12-30T18:00:00Z', error: 'No sample' }).text, /failed.*No sample/);
+  assert.match(describe({}).text, /tests this computer once/);
+});
+
+test('a running hardware test shows in the toolbar and gives way to newer messages', () => {
+  const r = renderer();
+  const el = (id) => r.context.document.getElementById(id);
+  const quickSync = { decoder: 'qsv', name: 'Intel Quick Sync', count: 3, speed: 1.6 };
+  const done = { testedAt: '2026-12-30T18:00:00Z', choice: { decoder: 'qsv', count: 3 }, results: [quickSync] };
+  r.renderHardwareTest({ running: true });
+  assert.match(el('status').textContent, /^Testing this computer/);
+  assert.match(el('hardware-test-status').textContent, /10 to 20 seconds/);
+  assert.equal(el('hardware-test-run').disabled, true);
+  assert.equal(el('hardware-test-details').hidden, true);
+  r.renderHardwareTest({ running: false, ...done });
+  assert.equal(el('status').textContent, 'Fastest for film analysis: Intel Quick Sync');
+  assert.equal(el('hardware-test-run').disabled, false);
+  assert.match(el('hardware-test-results').innerHTML, /<td>Processor only<\/td>/);
+
+  r.renderHardwareTest({ running: true });
+  r.renderHardwareTest({ running: false, ...done, choice: { decoder: null, count: 0 } });
+  assert.equal(el('status').textContent, '', 'nothing to report when nothing changes');
+
+  r.renderHardwareTest({ running: true });
+  el('status').textContent = 'Found 188 plays on film';
+  r.renderHardwareTest({ running: false, ...done });
+  assert.equal(el('status').textContent, 'Found 188 plays on film');
 });
 
 test('update notes render as text and automatic checks do not interrupt playback or another dialog', async () => {

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { run, probe, analyzeFilm, detectScenes, sampleKeyframes, createSelectiveScan } = require('../src/main/media');
+const { run, probe, analyzeFilm, detectScenes, sampleKeyframes, scanSpan, scanGroup, createSelectiveScan, hardwarePlan } = require('../src/main/media');
 const { ffmpegPath } = require('../src/main/ffpaths');
 const scenes = require('../src/shared/scenes');
 const continuity = require('../src/shared/continuity');
@@ -52,8 +52,8 @@ test('film analysis honors a cut threshold below the usual candidate floor', asy
 });
 
 /** A film of plays shown from a panning sideline camera, then a tilting end zone camera. Returns the cut times. */
-async function twoCameraFilm(file, lengths, encoding) {
-  const camera = (turf, grid, scroll) => `color=c=${turf}:s=640x360:r=30,drawgrid=${grid}:t=4:c=white,scroll=${scroll}`;
+async function twoCameraFilm(file, lengths, encoding, rate = 30) {
+  const camera = (turf, grid, scroll) => `color=c=${turf}:s=640x360:r=${rate},drawgrid=${grid}:t=4:c=white,scroll=${scroll}`;
   const parts = [];
   for (const length of lengths) {
     parts.push(`${camera('0x3f6233', 'w=80:h=2*ih', 'h=0.002')},trim=duration=${length}`);
@@ -136,29 +136,94 @@ test('films whose keyframes cannot rule anything out are scanned in full', async
     assert.equal((await analyzeFilm(file, { cutThreshold: 0.1 })).pairs.length, 2, name);
   }
 });
-test('a hardware decoder that fails hands its stretches back to the processor', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amp22-hardware-'));
+
+test('hardware is only planned for films that it decodes like the processor', () => {
+  const plan = (film, chosen) => hardwarePlan({ codec: 'h264', pixFmt: 'yuv420p', bFrames: 0, ...film }, chosen);
+  const quickSync = { decoder: 'qsv', count: 6 };
+  const direct3d = { decoder: 'd3d11va', count: 3 };
+  assert.deepEqual(plan({}, quickSync), { count: 6, grouped: true, decoder: ['-c:v', 'h264_qsv'] });
+  assert.deepEqual(plan({ codec: 'hevc' }, { decoder: 'cuvid', count: 3 }).decoder, ['-c:v', 'hevc_cuvid']);
+  assert.deepEqual(plan({}, direct3d), { count: 3, grouped: true, decoder: ['-hwaccel', 'd3d11va'] });
+  assert.equal(plan({ bFrames: 2 }, quickSync), null, 'it would also score the B-frames that the processor skips');
+  assert.equal(plan({ bFrames: 2 }, direct3d).grouped, false, 'stretches of films with B-frames are not joined');
+  assert.equal(plan({}, { decoder: 'videotoolbox', count: 8 }).grouped, false);
+  assert.equal(plan({ pixFmt: 'yuv420p10le' }, quickSync), null);
+  assert.equal(plan({ codec: 'av1' }, quickSync), null);
+  assert.equal(plan({}, { decoder: null, count: 0 }), null, 'the processor alone was fastest');
+});
+
+test('decoders alongside the processor change nothing but the time, even if they fail', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "amp22 coach's hardware "));
   const saved = process.env.A22_HW_DECODERS;
   const { warn } = console;
+  const { availableParallelism } = os;
   t.after(() => {
     fs.rmSync(dir, { recursive: true, force: true });
+    os.availableParallelism = availableParallelism;
     if (saved === undefined) delete process.env.A22_HW_DECODERS;
     else process.env.A22_HW_DECODERS = saved;
     console.warn = warn;
   });
-  const file = path.join(dir, 'film.mp4');
-  // Processor decoders take the first stretches, so the film needs more than they can take at once.
-  const plays = Array(10).fill(2.5);
-  await twoCameraFilm(file, plays, ['-g', '30', '-sc_threshold', '0']);
-  const analyze = async (setting) => {
-    process.env.A22_HW_DECODERS = setting;
-    const { candidates, clips, pairs } = await analyzeFilm(file, { filmWeights: plays.map(() => 1) });
-    return { candidates, clips, pairs };
-  };
   const warnings = [];
   console.warn = (message) => warnings.push(message);
+  // At 16 frames per second, half of the frames after 100 s fall exactly between two of the times that FFmpeg can print.
+  const plays = Array(13).fill(5.0625);
+  const film = path.join(dir, 'film.mp4');
+  const cuts = await twoCameraFilm(film, plays, ['-g', '32', '-keyint_min', '32', '-sc_threshold', '0', '-bf', '0'], 16);
+  const shifted = path.join(dir, 'shifted.mp4');
+  await run(ffmpegPath(), ['-v', 'error', '-i', film, '-c', 'copy', '-output_ts_offset', '7.3', '-video_track_timescale', '90000', shifted]);
+
+  // The processor stands in for graphics hardware, which these tests cannot count on. With only two decoders of
+  // its own, it cannot do most of the work itself.
+  os.availableParallelism = () => 2;
+  const same = ['-hwaccel', 'none'];
+  const cases = [
+    ['one process for each stretch', { grouped: false, decoder: same }],
+    ['one process for many stretches', { grouped: true, decoder: same }],
+    ['ends early', { grouped: true, decoder: ['-t', '5'] }, /ended after/],
+    ['decodes differently', { grouped: true, decoder: ['-skip_frame', 'nokey'] }, /differently/],
+    ['does not start', { grouped: false, decoder: ['-hwaccel', 'no_such_decoder'] }, /no_such_decoder/],
+  ];
+  for (const file of [film, shifted]) {
+    const info = await probe(file);
+    assert.equal(info.startTime, file === film ? 0 : 7.3);
+    const keyframes = await sampleKeyframes(file, info);
+    const candidates = async (hardware) => {
+      const scan = createSelectiveScan(file, keyframes, info, { candidateThreshold: 0.03, hardware });
+      await scan.decode(scan.suspects());
+      return scan.candidates();
+    };
+    // Every frame of stretches that do not follow each other. One has a cut on its second frame, after a stretch
+    // that ends on the other camera.
+    assert.ok(cuts.includes(86 + 1 / 16));
+    const spans = [104, 80, 106, 86, 126, 10, 116].map((start) => ({ start, before: start + 2.03 }));
+    const joined = [];
+    await scanGroup(file, spans, { ...info, candidateThreshold: -1, decoder: same, onScores: (span, scores) => joined.push({ span, scores }) });
+    assert.deepEqual(joined.map(({ span }) => span), spans);
+    for (const { span, scores } of joined) {
+      const alone = await scanSpan(file, span, { candidateThreshold: -1, threads: 1 });
+      assert.deepEqual(scores.map(({ time }) => time), alone.map(({ time }) => time));
+      scores.forEach(({ time, score }, i) => assert.ok(Math.abs(score - alone[i].score) < 2e-5, `${score} vs ${alone[i].score} at ${time}`));
+    }
+
+    const processor = await candidates(null);
+    assert.equal(processor.length, plays.length * 2 - 1);
+    for (const [name, hardware, warning] of file === film ? cases : cases.slice(0, 2)) {
+      warnings.length = 0;
+      assert.deepEqual(await candidates({ count: 2, ...hardware }), processor, `${name}: ${path.basename(file)}`);
+      if (warning) assert.match(warnings.join('\n'), warning, name);
+      else assert.deepEqual(warnings, [], `${name} was not given up on`);
+    }
+  }
+
+  const analyze = async (setting) => {
+    process.env.A22_HW_DECODERS = setting;
+    warnings.length = 0;
+    const { candidates, clips, pairs } = await analyzeFilm(film, { filmWeights: plays.map(() => 1) });
+    return { candidates, clips, pairs };
+  };
   const processor = await analyze('0');
   assert.equal(processor.pairs.length, plays.length);
   assert.deepEqual(await analyze('4:no_such_decoder'), processor);
-  assert.ok(warnings.some((w) => /without hardware/.test(w)));
+  assert.equal(warnings.length, 1, 'given up on once');
 });

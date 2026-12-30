@@ -43,6 +43,7 @@
     filmRoot: '',
     participationRoot: '',
     autoAnalyze: true,
+    filmDecoding: 'auto', // 'auto' uses what the hardware test found fastest; 'processor' never uses graphics hardware
     cutMode: 'auto', // 'auto' matches cut sensitivity to the play-by-play; 'manual' uses cutThreshold
     cutThreshold: 0.1,
     skipNoFilm: true,
@@ -115,6 +116,7 @@
     out.jumpFrames = jf >= 1 && jf <= 600 ? jf : DEFAULT_SETTINGS.jumpFrames;
     if (!['stop', 'advance', 'loop'].includes(out.endOfPlay)) out.endOfPlay = 'stop';
     if (!['auto', 'manual'].includes(out.cutMode)) out.cutMode = DEFAULT_SETTINGS.cutMode;
+    if (!['auto', 'processor'].includes(out.filmDecoding)) out.filmDecoding = DEFAULT_SETTINGS.filmDecoding;
     const cut = Number(out.cutThreshold);
     out.cutThreshold = Number.isFinite(cut) && cut >= 0.03 && cut <= 0.5 ? cut : DEFAULT_SETTINGS.cutThreshold;
     if (!['name', 'plays', 'position'].includes(out.playerFilterSort)) out.playerFilterSort = DEFAULT_SETTINGS.playerFilterSort;

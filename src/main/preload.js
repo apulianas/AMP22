@@ -7,6 +7,13 @@ contextBridge.exposeInMainWorld('api', {
   checkUpdates: (automatic = false) => ipcRenderer.invoke('updates:check', automatic),
   dismissUpdate: () => ipcRenderer.invoke('updates:dismiss'),
   downloadUpdate: () => ipcRenderer.invoke('updates:download'),
+  hardwareTest: () => ipcRenderer.invoke('hardware-test:status'),
+  runHardwareTest: () => ipcRenderer.invoke('hardware-test:run'),
+  onHardwareTest: (cb) => {
+    const h = (_e, status) => cb(status);
+    ipcRenderer.on('hardware-test:changed', h);
+    return () => ipcRenderer.removeListener('hardware-test:changed', h);
+  },
   saveSettings: (s) => ipcRenderer.invoke('settings:save', s),
   getSchedule: (opts) => ipcRenderer.invoke('schedule:get', opts),
   getPathForFile: (file) => webUtils.getPathForFile(file),

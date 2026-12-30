@@ -80,6 +80,18 @@ In this running-app capture, the actual 2026 Jaguars at Ravens All-22 was previo
 
 ![AMP22 dialog over the actual Jaguars at Ravens film reporting that 21 of 140 plays have no film, with Not now, Review unmatched plays and Re-analyze automatically buttons](docs/screenshots/film-coverage-alert.png)
 
+### Hardware test
+
+Computers differ a lot in how fast they decode video, and in whether their graphics hardware helps. The first time you open this version, AMP22 spends 10 to 20 seconds finding out, then analyzes film the fastest way it found. On Windows it compares the processor alone with Intel Quick Sync and NVIDIA NVDEC, or with Direct3D 11 if neither helps, which works with AMD graphics too. On Macs it compares different numbers of media engine decoders. The test runs once per computer, in the background, on a made-up clip. If you start an analysis right away, it waits for the test to finish.
+
+**Every method finds the same plays.** Before using graphics hardware on a film, AMP22 checks that it scores that film's frames exactly like the processor. If it does not, or if it fails partway, the processor does that work instead.
+
+**Settings → Analysis → Film decoding** shows the results. **Test again** repeats the test, for example after you change your graphics card or its driver, and **Processor only** turns graphics hardware off. If a test never finishes because the computer or AMP22 crashed, AMP22 does not repeat it by itself.
+
+This running-app capture shows the actual result on a Windows laptop with an Intel Core i7-1185G7 and no NVIDIA graphics.
+
+<img src="docs/screenshots/hardware-test.png" width="787" alt="AMP22 Film decoding setting on Automatic, with test results showing Intel Quick Sync with 6 decoders chosen and NVIDIA NVDEC not available on this computer" />
+
 ### First-run checklist
 
 The one-time welcome checklist explains the main path from choosing a game to watching a linked play. Film is optional for browsing statistics, and the checklist can be dismissed permanently.
@@ -644,6 +656,7 @@ Settings include:
 - Whether to analyze film automatically when it's opened
 - Whether next/previous play skips plays without film
 - Play-cut detection: **Automatic** matches each film to the play-by-play (recommended); Standard, More sensitive and Custom use a fixed sensitivity
+- Film decoding: **Automatic** uses what the [hardware test](#hardware-test) found fastest (recommended); **Processor only** never uses graphics hardware
 - Default clip-start trim and overlay duration in decimal seconds
 - Play-breakdown format, advanced-statistics default, and individual advanced fields
 - Key-play definitions
@@ -658,6 +671,7 @@ The Film Room/Analysis Lab workspace preference and Analysis Lab package rules a
 | `settings.json` | Settings |
 | `games.json` | Film format, single/split file paths, and separate fixes/offsets for each game and split-team perspective |
 | `updates.json` | Latest release version dismissed with Later or opened for download |
+| `hardware-test.json` | Hardware test results for each computer this profile has been used on |
 | `cloud-providers.json` | Explicitly configured cloud model IDs and OS-protected encrypted API keys; no questions or answers |
 | `analysis/` | Cached film analysis |
 | `cache/` | Downloaded schedule and play-by-play |
@@ -674,12 +688,12 @@ The download button opens the release page, not an unattended installer. After d
 
 1. `ffprobe` reads the frame rate (59.94 fps for A22) and duration.
 2. `ffmpeg` decodes only the film's keyframes, typically one every couple of seconds, as small grayscale samples. Panning and zooming keep the same mix of line directions and change the picture gradually; a cut to another camera changes one or both sharply. Comparing neighboring samples therefore rules out a camera cut in most of the film within seconds.
-3. The stretches that could hide a cut are decoded in full, several at a time, and scored by `ffmpeg` scene detection on a 64×36 downscale. Each frame gets the same time and score as in a scan of the whole film. On Apple silicon Macs, the media engine decodes some stretches alongside the processor, with identical results; other platforms decode with the processor only. Films with unusually dense or sparse keyframes are scanned in full instead. With **Settings → Play-cut detection → Automatic** (the default), the scan keeps every candidate down to scene score `0.03`. AMP22 then tries nine sensitivities from `0.03` to `0.15` and keeps the one whose sideline/end zone pairs link the most expected plays in the game's play-by-play while leaving the fewest pairs unused. Ties favor the standard `0.1`. Some broadcasts need subtle cuts and others produce extra flashes, so this adapts per film without guessing a number. In split mode, each file is tuned against only its unit's plays. **Standard** (`0.1`), **More sensitive** (`0.06`) and **Custom** (down to `0.03`) use one fixed threshold instead. Existing cached analyses keep the method they were created with until re-analyzed.
+3. The stretches that could hide a cut are decoded in full, several at a time, and scored by `ffmpeg` scene detection on a 64×36 downscale. Each frame gets the same time and score as in a scan of the whole film. Graphics hardware decodes some stretches alongside the processor if the [hardware test](#hardware-test) found that faster on your computer, with identical results. Films with unusually dense or sparse keyframes are scanned in full instead. With **Settings → Play-cut detection → Automatic** (the default), the scan keeps every candidate down to scene score `0.03`. AMP22 then tries nine sensitivities from `0.03` to `0.15` and keeps the one whose sideline/end zone pairs link the most expected plays in the game's play-by-play while leaving the fewest pairs unused. Ties favor the standard `0.1`. Some broadcasts need subtle cuts and others produce extra flashes, so this adapts per film without guessing a number. In split mode, each file is tuned against only its unit's plays. **Standard** (`0.1`), **More sensitive** (`0.06`) and **Custom** (down to `0.03`) use one fixed threshold instead. Existing cached analyses keep the method they were created with until re-analyzed.
 4. Two small grayscale frames near 35% and 65% of each clip are classified as **sideline** or **end zone** by comparing vertical and horizontal edge energy. In end zone views the yard lines run horizontally.
 5. Clips are paired (sideline followed by end zone) with dynamic programming. This handles extra cuts and stray short clips. A missed cut would leave a clip unpaired, or a pair whose halves differ in length or camera angle, so AMP22 decodes everything it skipped in such clips and matches again before accepting the result.
 6. Plays are aligned to the pairs with a second dynamic program. This step accounts for plays that are unlikely to be on film (such as non-play penalties) and for the user's fixes. Automatic links still need review: a known Q1/Q2 mismatch in the Bengals game is unchanged by the processing improvement. Use **Link clip ↔ play** and **No film** to correct it.
 
-On a Windows laptop with a 4-core Intel Core i7-1185G7, analyzing the actual 2026 Browns at Ravens All-22 (99 minutes of 1080p at 59.94 fps) takes **about 3 minutes, down from 4 with AMP22 2.1.0 and 23 before that**, with identical clips, camera pairs, and play links. Most of the gain comes from skipping film that cannot contain a cut, which every platform does. The rest comes from avoiding an FFmpeg scaler that runs slowly on 6th- to 11th-generation Intel processors since a 2023 security update; Intel Macs use the same setting but were not measured. On a 10-core Apple M1 Pro, the same game takes **about 55 seconds instead of 79** with AMP22 2.1.0, again with identical clips, pairs, and play links. Times vary with the recording and computer. [Measurements, quality checks, and limitations](docs/film-performance.md) cover the eleven-game check on Apple silicon, hardware decoding on Windows, other encodings, how to repeat the comparison on your own film, and earlier Apple M1 Pro experiments. Playback is unchanged: half-speed still occasionally drops frames, and short playback samples do not certify every configuration.
+On a Windows laptop with a 4-core Intel Core i7-1185G7, analyzing the actual 2026 Browns at Ravens All-22 (99 minutes of 1080p at 59.94 fps) takes **less than 2 minutes, down from 4 with AMP22 2.1.0 and 23 before that**, with identical clips, camera pairs, and play links. Most of the gain comes from skipping film that cannot contain a cut, which every platform does. Decoding with Intel Quick Sync, which the [hardware test](#hardware-test) picks on this laptop, halves the rest. AMP22 also avoids an FFmpeg scaler that runs slowly on 6th- to 11th-generation Intel processors since a 2023 security update; Intel Macs use the same setting but were not measured. On a 10-core Apple M1 Pro, the same game takes **about 55 seconds instead of 79** with AMP22 2.1.0, again with identical clips, pairs, and play links. Times vary with the recording and computer. [Measurements, quality checks, and limitations](docs/film-performance.md) cover the hardware test, the eleven-game check on Apple silicon, other encodings, how to repeat the comparison on your own film, and earlier Apple M1 Pro experiments. Playback is unchanged: half-speed still occasionally drops frames, and short playback samples do not certify every configuration.
 
 In split mode, the same analysis runs on each file and alignment runs independently on the appropriate offensive, defensive, or special-teams plays. Turnovers stay with the unit that began the play; unclassified plays remain unlinked rather than consuming another unit's clip.
 

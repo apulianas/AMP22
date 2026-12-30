@@ -14,6 +14,7 @@ const { DataService } = require('./data');
 const { CollegeData } = require('./college-data');
 const { JsonStore } = require('./store');
 const { UpdateService } = require('./updates');
+const { HardwareTest } = require('./hardware-test');
 const settingsMod = require('../shared/settings');
 const schedule = require('../shared/schedule');
 const films = require('../shared/films');
@@ -29,6 +30,7 @@ let settingsStore;
 let gamesStore;
 let analysisDir;
 let updates;
+let hardwareTest;
 let participationWatcher = null;
 let participationTimer = null;
 let participationWatchError = '';
@@ -39,6 +41,8 @@ let headshotPreparation = null;
 let trackingJob = null;
 const appIcon = path.join(__dirname, '..', 'renderer', 'assets', 'icon.png');
 const headless = process.env.A22_HEADLESS === '1' && !!process.env.A22_DEV_SCRIPT;
+// Development scripts would otherwise share the processor with it; A22_HW_DECODERS replaces its result.
+const automaticHardwareTest = !process.env.A22_DEV_SCRIPT && !process.env.A22_HW_DECODERS;
 
 function installApplicationMenu() {
   const action = (label, accelerator, name) => ({
@@ -169,6 +173,22 @@ function readCachedAnalysis(file, st) {
   }
 }
 
+/** The hardware test's choice of decoders for a film, once the test is done. */
+async function chosenDecoders({ signal, onWait }) {
+  if (getSettings().filmDecoding === 'processor') return { count: 0 };
+  if (automaticHardwareTest) {
+    let cancel;
+    const cancelled = new Promise((_resolve, reject) => {
+      cancel = () => reject(Object.assign(new Error('Cancelled'), { cancelled: true }));
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    const tested = hardwareTest.ensure();
+    if (hardwareTest.status().running) onWait();
+    await Promise.race([tested, cancelled]).finally(() => signal.removeEventListener('abort', cancel));
+  }
+  return hardwareTest.choice();
+}
+
 function listVideos(root, maxDepth = 4) {
   const out = [];
   const walk = (dir, depth) => {
@@ -192,6 +212,13 @@ function registerIpc() {
   ipcMain.handle('updates:check', (_e, automatic) => updates.check({ automatic: automatic === true }));
   ipcMain.handle('updates:dismiss', () => updates.dismiss());
   ipcMain.handle('updates:download', () => updates.openDownload());
+
+  ipcMain.handle('hardware-test:status', () => hardwareTest.status());
+  ipcMain.handle('hardware-test:run', async () => {
+    if (running.size || exporting || trackingJob) throw new Error('Film is being analyzed or exported. Try again when it is done.');
+    await hardwareTest.run();
+    return hardwareTest.status();
+  });
 
   ipcMain.handle('settings:save', (_e, s) => {
     if (typeof s?.participationRoot !== 'string') throw new Error('Invalid participation folder.');
@@ -348,13 +375,18 @@ function registerIpc() {
     const sender = e.sender;
     const settings = getSettings();
     const automatic = auto === true || settings.cutMode !== 'manual';
-    const promise = media
-      .analyzeFilm(file, {
+    const onProgress = (p) => { if (!sender.isDestroyed()) sender.send('film:progress', { file, ...p }); };
+    const promise = chosenDecoders({
+      signal: controller.signal,
+      onWait: () => onProgress({ phase: 'probe', fraction: 0, message: 'Finding this computer’s fastest decoder (once)' }),
+    })
+      .then((hardware) => media.analyzeFilm(file, {
         signal: controller.signal,
         cutThreshold: settings.cutThreshold,
         filmWeights: automatic ? filmWeights : null,
-        onProgress: (p) => { if (!sender.isDestroyed()) sender.send('film:progress', { file, ...p }); },
-      })
+        hardware,
+        onProgress,
+      }))
       .then((a) => {
         fs.mkdirSync(analysisDir, { recursive: true });
         fs.writeFileSync(path.join(analysisDir, analysisKey(file, st) + '.json'), JSON.stringify(a));
@@ -481,8 +513,18 @@ app.whenReady().then(() => {
     store: new JsonStore(path.join(ud, 'updates.json'), {}),
     openExternal: (url) => shell.openExternal(url),
   });
+  hardwareTest = new HardwareTest({
+    store: new JsonStore(path.join(ud, 'hardware-test.json'), {}),
+    onChange: (status) => { if (win && !win.isDestroyed()) win.webContents.send('hardware-test:changed', status); },
+  });
   registerIpc();
   createWindow();
+  if (automaticHardwareTest) {
+    // Opening AMP22 uses the processor too, so give it a moment. An analysis started before that runs the test itself.
+    win.webContents.once('did-finish-load', () => setTimeout(() => {
+      if (!running.size && getSettings().filmDecoding !== 'processor') hardwareTest.ensure();
+    }, 4000));
+  }
   watchParticipation();
   if (process.env.A22_DEV_SCRIPT) {
     Promise.resolve()
@@ -503,6 +545,7 @@ app.on('window-all-closed', () => {
 });
 app.on('before-quit', () => {
   trackingJob?.abort();
+  hardwareTest?.stop();
   participationWatcher?.close();
   clearTimeout(participationTimer);
 });

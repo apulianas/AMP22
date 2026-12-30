@@ -3170,6 +3170,57 @@ function renderHelp() {
 
 let draft = null;
 let capture = null; // {id, index}
+const HARDWARE_TEST_RUNNING = 'Testing this computer…';
+
+/**
+ * The hardware test's outcome as a sentence, a shorter one for the toolbar, and one [method, result] row for
+ * everything it tried.
+ */
+function describeHardwareTest({ running, startedAt, testedAt, error, choice, results = [] }) {
+  const times = (speed) => `${speed.toFixed(1)} times`;
+  const chosen = (result) => !!choice?.count && result.decoder === choice.decoder && result.count === choice.count;
+  const used = results.find(chosen);
+  const date = testedAt ? ` Tested ${new Date(testedAt).toLocaleDateString()}.` : '';
+  let text;
+  let brief = '';
+  if (running) {
+    text = 'Testing how fast this computer decodes film. This takes 10 to 20 seconds.';
+    brief = HARDWARE_TEST_RUNNING;
+  } else if (used) {
+    text = `${used.name} with the processor is ${times(used.speed)} as fast as the processor alone.${date}`;
+    brief = `Fastest for film analysis: ${used.name}`;
+  } else if (choice) text = `The processor alone is fastest on this computer.${date}`;
+  else if (error) text = `The test failed, so film is decoded the standard way. ${error}`;
+  else if (startedAt) text = 'The last test never finished, so AMP22 does not repeat it by itself. Film is decoded the standard way.';
+  else text = 'AMP22 tests this computer once, shortly after it opens.';
+  const rows = choice ? [
+    ['Processor only', `1.0 times${used ? '' : ' · chosen'}`],
+    ...results.map((result) => [
+      result.count ? `${result.name}, ${result.count} decoders` : result.name,
+      result.problem === 'different' ? 'Not used: its frames differ from the processor’s'
+        : result.problem ? 'Not available on this computer' : `${times(result.speed)}${chosen(result) ? ' · chosen' : ''}`,
+    ]),
+  ] : [];
+  return { text, brief, rows };
+}
+
+function renderHardwareTest(status) {
+  const { text, brief, rows } = describeHardwareTest(status);
+  $('hardware-test-status').textContent = text;
+  $('hardware-test-run').disabled = !!status.running;
+  $('hardware-test-details').hidden = !rows.length;
+  $('hardware-test-results').innerHTML = rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('');
+  // Leave any other message in the toolbar alone.
+  if (status.running || $('status').textContent === HARDWARE_TEST_RUNNING) setStatus(brief);
+}
+
+async function runHardwareTest() {
+  try {
+    renderHardwareTest(await window.api.runHardwareTest());
+  } catch (error) {
+    $('hardware-test-status').textContent = error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, '');
+  }
+}
 
 function updateCutDetectionField() {
   const preset = $('set-cut-preset').value;
@@ -3202,6 +3253,7 @@ function renderSettings() {
   $('set-cut').value = draft.cutThreshold;
   $('set-cut-preset').value = draft.cutMode === 'auto' ? 'auto' : [0.1, 0.06].includes(draft.cutThreshold) ? String(draft.cutThreshold) : 'custom';
   updateCutDetectionField();
+  $('set-decoding').value = draft.filmDecoding;
   $('set-export-trim').value = draft.exportTrim;
   $('set-overlay-seconds').value = draft.overlaySeconds;
   $('set-report-format').value = draft.playReport.format;
@@ -3260,6 +3312,7 @@ function readSettingsForm() {
   d.cutMode = preset === 'auto' ? 'auto' : 'manual';
   const cut = preset === 'custom' ? Number($('set-cut').value) : preset === 'auto' ? Number(d.cutThreshold) : Number(preset);
   d.cutThreshold = cut >= 0.03 && cut <= 0.5 ? cut : DEFAULT_SETTINGS.cutThreshold;
+  d.filmDecoding = $('set-decoding').value;
   d.keyPlays = {
     turnovers: $('kp-turnovers').checked,
     scores: $('kp-scores').checked,
@@ -4123,6 +4176,7 @@ function wire() {
   $('set-cut').addEventListener('input', () => {
     if (!$('set-cut').hidden) $('set-cut-preset').value = 'custom';
   });
+  $('hardware-test-run').addEventListener('click', runHardwareTest);
   $('set-report-preset').addEventListener('change', (event) => {
     const fields = REPORT_FIELD_PRESETS[event.target.value];
     if (!fields) return;
@@ -4241,6 +4295,8 @@ async function refreshParticipation(automatic = false) {
   $('share-reveal').textContent = init.platform === 'darwin' ? 'Show in Finder' : init.platform === 'win32' ? 'Show in File Explorer' : 'Show in folder';
   applySettings(init.settings);
   window.api.onParticipationChanged(() => refreshParticipation(true));
+  window.api.onHardwareTest(renderHardwareTest);
+  window.api.hardwareTest().then(renderHardwareTest);
   checkUpdates(true);
   if (await loadSchedule(false, { league }) || (league === 'college' && await loadSchedule(false))) {
     await loadGame(false);

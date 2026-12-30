@@ -3,18 +3,144 @@
 How AMP22 finds every play in a full game of film, what makes it fast, how the results were checked, and
 what was not measured. The newest work is first.
 
-## Hardware decoding alongside the processor, measured on Windows
+## A quick hardware test picks the decoder, measured on Windows
 
-Measured December 30, 2026, at commit `f0c461e`, against commit `803a90f` (AMP22 2.1.0).
+Measured December 30, 2026, on the laptop described in
+[Selective scanning, measured on Windows](#selective-scanning-measured-on-windows).
 
-**Extra hardware workers did not make the analysis clearly faster on this laptop, so Windows still decodes with
-the processor only.** The raised limit described in the next section did: the analysis takes 27% less time than
-in 2.1.0.
+AMP22 now tests each computer once, in 10 to 20 seconds, and decodes film the way that was fastest there. On this
+laptop it picks Intel Quick Sync, which takes **49% less time for a full game** than the processor alone.
+Clips, pairs, and play links were identical in every run.
+
+| Full-game analysis, 2026 week 16 Browns | Elapsed, two runs each | Average | Less time than the processor only |
+|---|---:|---:|---:|
+| AMP22 2.1.0, earlier that day | 247.2 / 262.3 s | 254.8 s | |
+| Processor only | 209.4 / 203.8 s | 206.6 s | |
+| 3 Direct3D 11 decoders | 157.5 / 182.6 s | 170.1 s | 18% |
+| 6 Direct3D 11 decoders | 160.1 / 163.4 s | 161.8 s | 22% |
+| **6 Quick Sync decoders, the test's choice** | 114.3 / 96.0 s | 105.1 s | **49%** |
+
+| Other 2026 Ravens games, one run each | Processor only | 6 Quick Sync decoders | Less time | Clips, pairs, and play links |
+|---|---:|---:|---:|---|
+| Week 1 Colts | 337.0 s | 162.8 s | 52% | Identical |
+| Week 2 Saints | 295.4 s | 166.1 s | 44% | Identical |
+| Week 7 Bengals | 295.8 s | 154.8 s | 48% | Identical |
+
+In the running app, a new profile with the Browns film took 10.3 s for the test and then 118.8 s for the analysis,
+with the same plays. AMP22 2.1.0 took 250.8 s there.
+
+The settings ran in order and then back again, with at least 95 s of idle time before each run. Normal desktop and
+remote-access software kept using 2.2 to 3.6 of the 8 logical processors. Commands and conditions were otherwise the
+same as in the section below.
+
+### What changed
+
+1. **One hardware process decodes many stretches.** [The first attempt](#first-windows-attempt-one-process-per-stretch)
+   started a process for each stretch. Most stretches are two seconds long, and Quick Sync takes 0.7 s to start. Now
+   FFmpeg's concat demuxer gives each process a long list of stretches, and going on to the next one takes 0.05 s.
+   The processor's decoders take stretches from the ends of those lists, so that all finish together.
+2. **The processor's decoders yield to the hardware ones.** On Windows they run at a lower priority. At equal
+   priority, eight of them kept two Quick Sync decoders from delivering a single frame for 2.5 s.
+3. **Hardware has to match the processor on every film.** AMP22 first decodes two half-second pieces of the film both
+   ways and compares the time and score of every frame. If anything differs, the processor decodes the whole film. If
+   a decoder fails or stops responding later, the processor takes over its stretches. Two of six decoders were killed
+   in the middle of a game: the analysis took 121.0 s, and every candidate, clip, angle, pair, and play link was still
+   the same.
+4. **The test chooses the decoder and how many to run.** On this laptop, the first two changes make even Direct3D 11
+   worthwhile, which did not help before and is the only choice for AMD graphics.
+
+Hardware also helped with other encodings, again with identical results in every run:
+
+| Eight minutes of the Browns film, re-encoded, two runs each | Processor only | Direct3D 11 | 6 Quick Sync decoders |
+|---|---:|---:|---:|
+| H.264 with B-frames | 29.0 / 27.0 s | 23.6 / 23.8 s with 4 decoders | Not used |
+| HEVC without B-frames | 65.9 / 67.4 s | 57.3 / 43.8 s with 3 decoders | 47.3 / 36.2 s |
+| HEVC with B-frames | 40.5 / 30.3 s | 22.8 / 23.7 s with 3 decoders | Not used |
+
+Quick Sync and NVDEC cannot skip B-frames like the analysis does, so films with B-frames never use them. Where the test
+chose one of them, the processor decodes such films alone. Direct3D 11 can skip B-frames, with a process for each
+stretch, so using it for those films there is a possible next step.
+
+### How the test works
+
+FFmpeg makes four seconds of film in memory: a panning, grainy texture that decodes about as fast as recorded All-22
+film with the processor, Quick Sync, and Direct3D 11 (10–15% slower in each case). Eight processor decoders and the
+hardware ones start, and then different sets of them take short turns, forward and backward, for seven to ten seconds.
+This laptop changes speed so much with its temperature that short measurements of the processor alone, one after
+another, ranged from 388 to 1,229 frames per second. Taking turns spreads such swings over every set. A turn is timed
+only once the decoders of the turn before have finished what they were given, which would otherwise favor more
+decoders. Each frame is also compared with the processor's.
+
+On Windows the test tries three and six decoders with Quick Sync and with NVDEC, and with Direct3D 11 if neither
+helps. On Macs it tries 4, 8, and 12 media engine decoders. Hardware must be at least 10% faster than the processor
+alone to be used, and more decoders at least 5% faster than fewer.
+
+| Speed compared with the processor alone | 3 decoders | 6 decoders | Chosen |
+|---|---:|---:|---|
+| Quick Sync, ten tests | 1.4–2.0 times, average 1.7 | 1.8–2.6 times, average 2.0 | 6, every time |
+| Direct3D 11 without Quick Sync, ten tests | 1.0–1.4 times, average 1.2 | 1.2–1.5 times, average 1.3 | 6 nine times, 3 once |
+| More processor decoders, which cannot help, ten tests | 0.7–1.0 times, average 0.9 | 0.9–1.1 times, average 1.0 | The processor alone nine times, 6 once |
+| Full game above, Quick Sync | | 2.0 times | |
+| Full game above, Direct3D 11 | 1.2 times | 1.3 times | |
+
+The result is kept for each computer, identified by its processor. A test that never finishes, because a driver took
+AMP22 or the computer down, is not repeated by itself.
+
+### Tried and not used
+
+These used nearly finished code, on the Browns game.
+
+| Experiment | Result |
+|---|---|
+| Three or four Quick Sync decoders | 117–126 s and 102–116 s, against 100–108 s with six |
+| Two or four processor decoders alongside six Quick Sync ones, instead of eight | 100–106 s and 104 s, against 104–108 s; no clear difference here, and eight suit faster processors |
+| Reading the keyframes with Quick Sync | 5.8 s instead of 12.2 s, with identical samples; a possible next step |
+| Reading the keyframes with Direct3D 11 | 22–24 s; slower |
+
+### Side effects
+
+- The 14 FFmpeg processes used up to 1.1 GB of memory together. Quick Sync ones took about 130 MB each, processor ones
+  44 MB.
+- Playing one game while another is analyzed stutters about as much as before: 36–52 frames per second for each angle
+  with Quick Sync and 35–44 with the processor only, instead of 60.
+
+### Not measured
+
+- **Macs.** The test now decides how many media engine decoders to run there, instead of always six, and every film is
+  checked first. None of this has run on a Mac yet. The tests do pass on Windows and Linux with FFmpeg 6.0, the version
+  bundled for Apple silicon.
+- NVIDIA and AMD graphics, other Intel graphics, and desktop PCs. The test tries their decoders, but its choices there
+  have not been compared with full games.
+
+### Trying it on another computer
+
+**Settings → Analysis → Film decoding** shows the test's results, and so does the first command below.
+`A22_HW_DECODERS=<count>[:<decoder>]` replaces the test's choice to measure any other: `qsv`, `cuvid` (NVDEC),
+`d3d11va`, `videotoolbox`, or another FFmpeg hwaccel, and `0` for the processor only.
+
+```powershell
+node -e "require('./src/main/hardware-test').testHardware().then((r) => console.table(r.results))"
+$env:A22_HW_DECODERS = "6:qsv"
+node scripts\benchmark-film.js $film --compare "$results\before" --out "$results\quick-sync"
+```
+
+The comparison must show identical clips and pairs. The benchmark records the setting, but not the processor time of
+hardware decoders that AMP22 stops because others finished their work. On a Mac, each stretch still has its own
+process; `A22_HW_DECODERS=6:videotoolbox:grouped` tries many stretches per process there.
+
+## First Windows attempt: one process per stretch
+
+Measured December 30, 2026, at commit `f0c461e`, against commit `803a90f` (AMP22 2.1.0). The section above replaced
+this approach.
+
+**Started once for each stretch, at the same priority as the processor's workers, hardware workers did not make the
+analysis clearly faster on this laptop.** The raised limit described in the next section did: the analysis takes 27%
+less time than in 2.1.0.
 
 | Full-game analysis, 2026 week 16 Browns | Elapsed, each run | Average | FFmpeg processor time | Decoded in hardware |
 |---|---:|---:|---:|---:|
 | 2.1.0 | 247.2 / 262.3 s | 254.8 s | 1,249 s | |
-| **Now, no hardware workers** | 180.9 / 197.4 / 173.1 / 187.9 s | **184.8 s** | 899 s | |
+| **No hardware workers** | 180.9 / 197.4 / 173.1 / 187.9 s | **184.8 s** | 899 s | |
 | 2 Direct3D 11 workers | 179.1 / 185.4 / 177.8 / 179.1 s | 180.4 s | 822 s | 20% |
 | 4 Direct3D 11 workers | 194.3 / 176.2 / 194.6 / 174.1 s | 184.8 s | 768 s | 33% |
 | 6 Direct3D 11 workers | 200.6 / 185.8 s | 193.2 s | 767 s | 41% |
@@ -32,7 +158,7 @@ Two Direct3D 11 workers averaged 4.4 s less than none, but identical runs withou
 Leaving out other programs, the analysis used 3% less processor time in total with two of them, 7% less with
 four, and 4–8% more with Quick Sync workers.
 
-### Why it does not help here
+### Why it did not help
 
 1. **Most stretches are short.** Of the 468 stretches decoded, 359 are about two seconds long, a single keyframe
    interval, and each one starts FFmpeg again. Decoding a single frame that way took 0.1 s in software, 0.2 s with
@@ -53,26 +179,13 @@ four, and 4–8% more with Quick Sync workers.
    a Direct3D 11 worker reached only 30–54 frames per second, and each software worker slowed down from about 59
    to 32–51.
 
-The Quick Sync runs in the first table used a temporary copy of AMP22 with `-c:v h264_qsv`. `A22_HW_DECODERS` cannot
-select that decoder: with `qsv`, FFmpeg leaves the frames in graphics memory, where the scaler cannot read them, and
-AMP22 falls back to software.
+The Quick Sync runs in the first table used a temporary copy of AMP22 with `-c:v h264_qsv`.
 
-### A lead, not used: many stretches per Quick Sync process
+### What came of it
 
-In a separate test outside AMP22, FFmpeg's concat demuxer handed the same 468 stretches to a few long-running Quick
-Sync processes. It covers only decoding and shrinking frames, not the rest of the analysis.
-
-| Decoding and shrinking the 468 stretches | Elapsed | FFmpeg processor time |
-|---|---:|---:|
-| Eight software workers, one process per stretch | 170.0 / 164.9 s | 798 / 806 s |
-| 2 Quick Sync processes | 95.7 s | 191 s |
-| 4 Quick Sync processes | 80.7 s | 260 s |
-| 6 Quick Sync processes | 74.9 s | 269 s |
-
-All 75,687 shrunken frames were identical to software's. To use this, AMP22 would have to work out each frame's
-original time and start scoring afresh at each stretch, and only PCs with Intel graphics would gain. Films with
-B-frames would need more care: Quick Sync ignores `-skip_frame noref`, so it scored 1,200 frames of a test clip where
-software and Direct3D 11 scored 610.
+In a separate test outside AMP22, two to six long-running Quick Sync processes decoded and shrank the same 468
+stretches in 75–96 s, instead of 165–170 s for eight software workers. All 75,687 shrunken frames were identical to
+software's. The section above builds on that.
 
 ### Machine and conditions
 
@@ -83,13 +196,6 @@ The laptop, film, and play weights are the ones in
 20% of base speed at times. Normal desktop and remote-access software kept running. It used 2.0 to 3.1 of the
 8 logical processors in the ten runs where this was recorded, usually more in the slower ones. The page cache was not
 controlled.
-
-### Not measured
-
-- Other games, HEVC, and other encodings with hardware workers on Windows.
-- AMD, NVIDIA, and other Intel graphics; PCs with more cores or better cooling; battery power.
-- Playing film in AMP22 while hardware workers run.
-- A gain of a few percent from Direct3D 11. It is possible, but too small to tell from the differences between runs.
 
 ## Media engine decoding and a calibrated limit, measured on Apple silicon
 
@@ -111,8 +217,9 @@ Measured December 30, 2026, against commit `803a90f` (AMP22 2.1.0).
    second), but it reached about 600 with four streams and 690 with six. Its workers still use some processor
    time to copy and shrink frames, so the analysis is still limited by the processor and more workers add
    little: 2, 4, 6, and 8 took 71.5, 67–69, 66.4, and 65.2 s on the Browns film, against 76–83 s with none.
-   This applies only to 8-bit 4:2:0 H.264 and HEVC on Apple silicon. If a hardware decode fails, that stretch
-   is decoded in software, and so is every stretch after it.
+   This applies only to 8-bit 4:2:0 H.264 and HEVC. If a hardware decode fails, that stretch is decoded in
+   software, and so is every stretch after it. How many workers to run now comes from
+   [the hardware test](#a-quick-hardware-test-picks-the-decoder-measured-on-windows); six is what AMP22 uses without one.
 2. **The limit for decoding a stretch was raised from 1.5 to 2**, after checking it on all eleven full games
    available, not just one. Each game was first analyzed by decoding every frame, as ground truth. Then the
    selective analysis ran at both limits.
@@ -168,20 +275,6 @@ FFmpeg 6.0 has no VideoToolbox scaler, and other scaling methods change the scor
 10-core Apple M1 Pro, 32 GB, macOS on AC power, Node 26.5.0, bundled FFmpeg 6.0. Each run was a fresh Node
 process with at least 10 s between runs. Other desktop apps stayed open, and the page cache was not controlled.
 The 2.1.0 and new runs alternated.
-
-### Trying hardware decoding elsewhere
-
-`A22_HW_DECODERS=<count>[:<FFmpeg hwaccel>]` sets how many extra hardware workers run on any system, for
-measurement; `0` turns them off. For example, on Windows:
-
-```powershell
-$env:A22_HW_DECODERS = "4:d3d11va"
-node scripts\benchmark-film.js $film --compare "$results\before" --out "$results\d3d11va"
-```
-
-The benchmark records this setting. The comparison must still show identical clips and pairs. On a 4-core Windows
-laptop, extra workers did not clearly help; see
-[the Windows measurements](#hardware-decoding-alongside-the-processor-measured-on-windows).
 
 ## Selective scanning, measured on Windows
 
