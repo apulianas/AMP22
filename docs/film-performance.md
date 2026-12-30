@@ -3,6 +3,97 @@
 How AMP22 finds every play in a full game of film, what makes it fast, how the results were checked, and
 what was not measured. The newest work is first.
 
+## Media engine decoding and a calibrated limit, measured on Apple silicon
+
+Measured December 30, 2026, against commit `803a90f` (AMP22 2.1.0).
+
+| Full-game analysis | 2.1.0 | Now | Change |
+|---|---:|---:|---:|
+| 2026 week 16 Browns, elapsed, two runs each | 76.9 / 81.1 s | 54.5 / 54.8 s | **31% less** |
+| 2026 week 7 Bengals, elapsed, two runs each | 102.7 / 100.2 s | 71.3 / 69.4 s | **30% less** |
+| FFmpeg processor time, Browns / Bengals | 606 / 821 s | 351 / 486 s | 42% less |
+| Clips, pairs, and play links | | | Identical in every run |
+
+### What changed
+
+1. **The media engine decodes alongside the processor.** On Apple silicon, six extra FFmpeg workers decode
+   stretches with VideoToolbox while the eight usual workers keep decoding in software. H.264 and HEVC decoding
+   is exact, so the scene scores were byte-for-byte identical to software decoding, here and in the comparison
+   runs below. The media engine is slower than the processor on a single stretch (about 160 frames per
+   second), but it reached about 600 with four streams and 690 with six. Its workers still use some processor
+   time to copy and shrink frames, so the analysis is still limited by the processor and more workers add
+   little: 2, 4, 6, and 8 took 71.5, 67–69, 66.4, and 65.2 s on the Browns film, against 76–83 s with none.
+   This applies only to 8-bit 4:2:0 H.264 and HEVC on Apple silicon. If a hardware decode fails, that stretch
+   is decoded in software, and so is every stretch after it.
+2. **The limit for decoding a stretch was raised from 1.5 to 2**, after checking it on all eleven full games
+   available, not just one. Each game was first analyzed by decoding every frame, as ground truth. Then the
+   selective analysis ran at both limits.
+
+### Checking the limit on eleven games
+
+All are 2026 Ravens All-22 recordings: 1920×1080 H.264 at 60000/1001 fps without B-frames, 4.4–6.0 GB each,
+with a keyframe every 2 s (week 16) or 4 s (all others). Play weights came from the play-by-play, as in the app.
+Times include media engine decoding at both limits.
+
+| Game | Every frame | Limit 1.5 | Limit 2 | Same as every frame |
+|---|---:|---:|---:|---|
+| Week 1 Colts | 223 s | 97.6 s | 82.3 s | Yes |
+| Week 2 Saints | 209 s | 72.1 s | 74.1 s | Yes |
+| Week 3 Cowboys | 245 s | 111.8 s | 96.0 s | Yes |
+| Week 4 Titans | 234 s | 89.7 s | 93.3 s | Yes |
+| Week 5 Falcons | 271 s | 105.6 s | 79.6 s | Yes |
+| Week 6 Browns | 225 s | 90.5 s | 70.4 s | Pairs and links yes; see below |
+| Week 7 Bengals | 223 s | 84.7 s | 70.1 s | Yes |
+| Week 8 Bills | 244 s | 94.5 s | 80.9 s | Yes |
+| Week 9 Jaguars | 207 s | 76.2 s | 88.8 s | Yes |
+| Week 10 Chargers | 220 s | 94.0 s | 75.3 s | Yes |
+| Week 16 Browns | 266 s | 66.7 s | 52.8 s | Yes |
+| **Total** | **2,567 s** | **983 s** | **864 s** | |
+
+At both limits, every game produced the same clips, pairs (start and end), and play links as each other.
+In ten games they also matched the full scan. In week 6 Browns, both limits miss a 0.5 s flash inside one
+continuous shot, so one clip is not split in three. The camera is the same on both sides of the flash, so
+neither keyframe check can see it. No pair or play link changes.
+
+A higher limit decodes less at first, but more clips can then fail to pair up and need a second look. That is
+why three games took a few seconds longer. Overall, analysis took 12% less time.
+
+The limit is not a minimum for real cuts. Short clips that start and end within one keyframe stretch can leave
+keyframes on both sides that look alike, with a change as low as 0.1. Those clips do not pair up, and the
+double-check finds them at either limit. In a synthetic test, a brightness jump of 40 gray levels with
+identical lines no longer counts as suspect by itself; 50 levels still does.
+
+### Tried and not used
+
+| Experiment | Result |
+|---|---|
+| Keyframe sampling on the media engine | Identical frames, but 24.5 s instead of 7.2 s; software already uses about six cores |
+| `-skip_loop_filter all` | 20% less decoding time, but changes the frames, and so the scores |
+| `-flags2 +fast` | No measurable difference |
+| Starting fewer FFmpeg processes | Opening the film takes 0.05 s, so 513 processes cost little |
+
+Shrinking each frame to 64×36 still costs about 30% of the processor time in a software scan of this film.
+FFmpeg 6.0 has no VideoToolbox scaler, and other scaling methods change the scores.
+
+### Machine and conditions
+
+10-core Apple M1 Pro, 32 GB, macOS on AC power, Node 26.5.0, bundled FFmpeg 6.0. Each run was a fresh Node
+process with at least 10 s between runs. Other desktop apps stayed open, and the page cache was not controlled.
+The 2.1.0 and new runs alternated.
+
+### Trying hardware decoding elsewhere
+
+`A22_HW_DECODERS=<count>[:<FFmpeg hwaccel>]` sets how many extra hardware workers run on any system, for
+measurement; `0` turns them off. For example, on Windows:
+
+```powershell
+$env:A22_HW_DECODERS = "4:d3d11va"
+node scripts\benchmark-film.js $film --compare "$results\before" --out "$results\d3d11va"
+```
+
+The benchmark records this setting. Windows was not measured. Direct3D 11 was slower than software as a
+replacement, but it may still help as an addition. The comparison must still show identical clips and pairs.
+
 ## Selective scanning, measured on Windows
 
 Measured December 29, 2026, against commit `dda053f` (AMP22 2.0.0).
@@ -76,8 +167,8 @@ angles differ by 0.016 on average (0.18 at most, on a scale of -1 to 1) because 
 sideline and end zone clips remain as clearly separated as before.
 
 To test the limit itself, every frame's exact score was recorded once, and the selection was replayed against
-that record with other limits, including unreasonable ones. The app uses 1.5; the smallest change at any clip
-boundary was 2.0.
+that record with other limits, including unreasonable ones. The app used 1.5 (it now uses 2; see the
+eleven-game check above); the smallest change at any clip boundary was 2.0.
 
 | Limit | Decoded at first | Decoded in total | Pairs without the double-check | Pairs with it | Play links with it |
 |---:|---:|---:|---:|---:|---|
@@ -149,8 +240,8 @@ game.
 
 - One game, one laptop. The re-encoded files share its footage. AMD, NVIDIA, and newer Intel systems, hard
   disks, and Macs were not measured.
-- The limit was chosen on this film. On other film a cut could fall below it; the double-check is there to
-  find it, at the cost of decoding more.
+- The limit was chosen on this film; the eleven-game check above was done later. On other film a cut could
+  fall below it; the double-check is there to find it, at the cost of decoding more.
 - Macs use the same selective scan, and Intel Macs the same scaler setting. Gather instructions exist only on
   Intel and AMD processors, so Apple silicon is not affected.
 

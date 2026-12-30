@@ -83,6 +83,7 @@ async function probe(file) {
     width: v.width,
     height: v.height,
     codec: v.codec_name,
+    pixFmt: v.pix_fmt,
     hasAudio: (j.streams || []).some((s) => s.codec_type === 'audio'),
   };
 }
@@ -204,7 +205,7 @@ async function sampleKeyframes(file, { duration, startTime = 0 }, { onProgress, 
  * Scene scores of the first two frames decoded from the keyframe at `start`, then of every later frame
  * before `before` that scores above the threshold. All but the first two match a scan of the whole film.
  */
-async function scanSpan(file, { start, before }, { candidateThreshold, threads, signal }) {
+async function scanSpan(file, { start, before }, { candidateThreshold, threads, hwaccel = null, signal }) {
   const vf = `trim=end=${before.toFixed(6)},scale=64:36,` +
     `select='gt(scene\\,${candidateThreshold})+lt(n\\,2)',metadata=print:key=lavfi.scene_score`;
   // The nudge can overshoot a keyframe that is directly followed by another one. The film's own start needs
@@ -213,7 +214,8 @@ async function scanSpan(file, { start, before }, { candidateThreshold, threads, 
     const scores = [];
     const lines = scenes.createLineSplitter(scenes.createMetadataParser((s) => scores.push(s)));
     await runFfmpeg(['-hide_banner', '-nostats', '-v', 'info', '-copyts', '-start_at_zero', '-skip_frame', 'noref',
-      '-threads', String(threads), ...(nudge === null ? [] : ['-noaccurate_seek', '-ss', (start + nudge).toFixed(6)]), '-i', file,
+      '-threads', String(threads), ...(hwaccel ? ['-hwaccel', hwaccel] : []),
+      ...(nudge === null ? [] : ['-noaccurate_seek', '-ss', (start + nudge).toFixed(6)]), '-i', file,
       '-an', '-sn', '-dn', '-filter_threads', '1', '-vf', vf, '-f', 'null', '-'],
     { signal, onStderr: (s) => lines.push(s) });
     lines.end();
@@ -223,19 +225,46 @@ async function scanSpan(file, { start, before }, { candidateThreshold, threads, 
 }
 
 /**
+ * Extra decoders to run on the Apple silicon media engine alongside the processor's. It decodes exactly the
+ * same frames, but one film at a time is slower than the processor, so it only adds to it.
+ * A22_HW_DECODERS=<count>[:<FFmpeg hwaccel>] overrides this to measure other machines; 0 turns it off.
+ */
+function hardwareDecoders({ codec, pixFmt }) {
+  const override = /^(\d+)(?::(\w+))?$/.exec(process.env.A22_HW_DECODERS || '');
+  if (override) return { count: Number(override[1]), hwaccel: override[2] || 'videotoolbox' };
+  const supported = process.platform === 'darwin' && process.arch === 'arm64'
+    && ['h264', 'hevc'].includes(codec) && ['yuv420p', 'yuvj420p'].includes(pixFmt);
+  return { count: supported ? 6 : 0, hwaccel: 'videotoolbox' };
+}
+
+/**
  * Finds cut candidates by decoding only stretches between keyframes that could hide a camera cut.
  * Stretches skipped at first can be decoded later; decoded ones give the same candidates as a full scan.
  */
-function createSelectiveScan(file, keyframes, { duration, fps }, { candidateThreshold, signal }) {
+function createSelectiveScan(file, keyframes, { duration, fps, codec, pixFmt }, { candidateThreshold, signal }) {
   const parts = continuity.stretches(keyframes, duration);
   const decoded = new Set();
   const scores = new Map();
   // Many short single-threaded decodes use the processor better than a few heavily threaded ones.
   const workers = Math.min(8, os.availableParallelism());
   const threads = Math.ceil(os.availableParallelism() / workers);
+  const hardware = hardwareDecoders({ codec, pixFmt });
   const failed = new AbortController();
   const options = { candidateThreshold, threads, signal: AbortSignal.any([signal, failed.signal].filter(Boolean)) };
   const add = ({ time, score }) => scores.set(time, Math.max(score, scores.get(time) ?? 0));
+
+  async function scan(span, worker) {
+    if (worker >= workers && hardware.count) {
+      try {
+        return await scanSpan(file, span, { ...options, threads: 1, hwaccel: hardware.hwaccel });
+      } catch (e) {
+        if (e.cancelled) throw e;
+        console.warn(`Decoding without hardware from now on: ${e.message}`);
+        hardware.count = 0;
+      }
+    }
+    return scanSpan(file, span, options);
+  }
 
   async function decode(list, onProgress = () => {}) {
     let seconds = 0;
@@ -244,8 +273,8 @@ function createSelectiveScan(file, keyframes, { duration, fps }, { candidateThre
     for (let spans = continuity.joinStretches(list).map(({ start, end }) => ({ start, before: end + 0.5 / fps })); spans.length;) {
       total += spans.reduce((sum, span) => sum + span.before - span.start, 0);
       const unsure = [];
-      await mapLimit(spans, workers, async (span) => {
-        const [first, second, ...rest] = await scanSpan(file, span, options).catch((e) => {
+      await mapLimit(spans, workers + hardware.count, async (span, k, worker) => {
+        const [first, second, ...rest] = await scan(span, worker).catch((e) => {
           failed.abort();
           throw e;
         });
@@ -295,17 +324,17 @@ async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
   const failures = [];
   let next = 0;
-  async function worker() {
+  async function worker(w) {
     while (next < items.length && !failures.length) {
       const k = next++;
       try {
-        results[k] = await fn(items[k], k);
+        results[k] = await fn(items[k], k, w);
       } catch (e) {
         failures.push(e);
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, (_, w) => worker(w)));
   if (failures.length) throw failures[0];
   return results;
 }

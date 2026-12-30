@@ -136,3 +136,29 @@ test('films whose keyframes cannot rule anything out are scanned in full', async
     assert.equal((await analyzeFilm(file, { cutThreshold: 0.1 })).pairs.length, 2, name);
   }
 });
+test('a hardware decoder that fails hands its stretches back to the processor', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amp22-hardware-'));
+  const saved = process.env.A22_HW_DECODERS;
+  const { warn } = console;
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.A22_HW_DECODERS;
+    else process.env.A22_HW_DECODERS = saved;
+    console.warn = warn;
+  });
+  const file = path.join(dir, 'film.mp4');
+  // Processor decoders take the first stretches, so the film needs more than they can take at once.
+  const plays = Array(10).fill(2.5);
+  await twoCameraFilm(file, plays, ['-g', '30', '-sc_threshold', '0']);
+  const analyze = async (setting) => {
+    process.env.A22_HW_DECODERS = setting;
+    const { candidates, clips, pairs } = await analyzeFilm(file, { filmWeights: plays.map(() => 1) });
+    return { candidates, clips, pairs };
+  };
+  const warnings = [];
+  console.warn = (message) => warnings.push(message);
+  const processor = await analyze('0');
+  assert.equal(processor.pairs.length, plays.length);
+  assert.deepEqual(await analyze('4:no_such_decoder'), processor);
+  assert.ok(warnings.some((w) => /without hardware/.test(w)));
+});

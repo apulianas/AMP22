@@ -116,6 +116,7 @@ async function main() {
     revision: cp.spawnSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }).stdout.trim(),
     mediaHash: crypto.createHash('sha256').update(fs.readFileSync(path.join(source, 'main/media.js'))).digest('hex'),
     host: { model: os.cpus()[0].model, cpus: os.cpus().length, memory: os.totalmem(), platform: os.release(), node: process.version },
+    hardwareDecoders: process.env.A22_HW_DECODERS ?? 'default',
     ffmpeg: cp.execFileSync(ffmpeg, ['-version'], { encoding: 'utf8' }).split('\n').slice(0, 3),
     film: { bytes: statBefore.size, mtimeMs: statBefore.mtimeMs },
     cache: 'Fresh Node process and uncached analysis; OS page cache not purged or controlled. No pre-read of film.',
