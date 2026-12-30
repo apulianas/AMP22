@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { options } = require('../scripts/benchmark-film');
+const { options, compareAnalyses } = require('../scripts/benchmark-film');
 
 test('benchmark defaults do not request decoder or filter overrides', () => {
   const o = options(['game.mp4', '--out', 'new-results']);
@@ -39,5 +39,23 @@ test('benchmark rejects invalid or misleading configurations', () => {
     ['game.mp4', '--out', 'x', '--mode', 'classify'],
     ['game.mp4', '--out', 'x', '--seconds', '180'],
     ['game.mp4', '--out', 'x', '--mode', 'scan', '--batch'],
+    ['game.mp4', '--out', 'x', '--mode', 'scan', '--compare', 'before'],
+    ['game.mp4', '--out', 'x', '--batch', '--play-weights', 'weights.json'],
   ]) assert.throws(() => options(args));
+});
+
+test('comparison separates what users see from the measurements behind it', () => {
+  const analysis = (cut, { orient = 0.4, candidates = [{ time: cut, score: 0.3 }] } = {}) => ({
+    candidates,
+    clips: [{ start: 0, end: cut, orient: -0.1 }, { start: cut, end: 24, orient }],
+    pairs: [{ sideline: { start: 0, end: cut }, endzone: { start: cut, end: 24 } }],
+    tuning: { linked: 1 },
+  });
+  const before = analysis(12, { candidates: [{ time: 5, score: 0.031 }, { time: 12, score: 0.3 }] });
+  const same = compareAnalyses(before, analysis(12, { orient: 0.45 }));
+  assert.ok(same.sameClips && same.samePairs && same.sameLinkedPlays);
+  assert.deepEqual(same.candidates, { before: 2, after: 1, identical: 1 });
+  assert.ok(Math.abs(same.largestAngleDifference - 0.05) < 1e-9);
+  const moved = compareAnalyses(before, analysis(12.02));
+  assert.equal(moved.sameClips || moved.samePairs, false);
 });
