@@ -27,7 +27,7 @@ test('a different line direction or a sharply different picture could be another
   const sideline = field({ angle: 20 });
   assert.ok(continuity.viewChange(sideline, field({ angle: 90 })) >= continuity.SUSPECT_CHANGE, 'end zone view');
   assert.ok(continuity.viewChange(sideline, field({ angle: 160 })) >= continuity.SUSPECT_CHANGE, 'mirrored diagonal lines');
-  assert.ok(continuity.viewChange(sideline, field({ angle: 20, light: 40 })) >= continuity.SUSPECT_CHANGE, 'same lines, different exposure');
+  assert.ok(continuity.viewChange(sideline, field({ angle: 20, light: 50 })) >= continuity.SUSPECT_CHANGE, 'same lines, different exposure');
 });
 
 test('stretches run from keyframe to keyframe and always include the end of the film', () => {

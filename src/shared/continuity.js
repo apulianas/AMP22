@@ -11,7 +11,7 @@ const THUMB_W = 64;
 const THUMB_H = 36;
 const EDGE_CHANGE = 0.3;
 const PICTURE_CHANGE = 20;
-const SUSPECT_CHANGE = 1.5;
+const SUSPECT_CHANGE = 2;
 
 /** Comparable signature of a grayscale keyframe whose size is a multiple of 64x36. */
 function view(gray, w, h) {

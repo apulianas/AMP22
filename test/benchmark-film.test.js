@@ -2,7 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { options, compareAnalyses } = require('../scripts/benchmark-film');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { options, compareAnalyses, killTimedTool } = require('../scripts/benchmark-film');
 
 test('benchmark defaults do not request decoder or filter overrides', () => {
   const o = options(['game.mp4', '--out', 'new-results']);
@@ -42,6 +44,18 @@ test('benchmark rejects invalid or misleading configurations', () => {
     ['game.mp4', '--out', 'x', '--mode', 'scan', '--compare', 'before'],
     ['game.mp4', '--out', 'x', '--batch', '--play-weights', 'weights.json'],
   ]) assert.throws(() => options(args));
+});
+
+// The analysis stops hardware decoders whose work others have finished. One that kept running would slow down the
+// rest, and the benchmark would take it for another program's.
+test('stopping a tool that macOS runs under time stops the tool too', { skip: process.platform === 'win32' }, async () => {
+  const child = spawn('/usr/bin/time', ['-p', process.execPath, '-e', "console.log('started'); setTimeout(() => console.log('kept running'), 5000)"]);
+  let output = '';
+  child.stdout.on('data', (d) => { output += d; });
+  await once(child.stdout, 'data');
+  killTimedTool(child, 'SIGKILL');
+  await once(child, 'close');
+  assert.equal(output.trim(), 'started');
 });
 
 test('comparison separates what users see from the measurements behind it', () => {

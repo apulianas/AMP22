@@ -3,6 +3,395 @@
 How AMP22 finds every play in a full game of film, what makes it fast, how the results were checked, and
 what was not measured. The newest work is first.
 
+## The hardware test, corrected and measured on Apple silicon
+
+Measured December 30, 2026, on a 10-core Apple M1 Pro with 32 GB.
+
+The hardware test described in [the next section](#a-quick-hardware-test-picks-the-decoder-measured-on-windows) did not
+work on this Mac: in ten tests it chose three different numbers of media engine decoders, and three times the processor
+alone. Its made-up film was too easy for the processor. Now it picks **12 decoders**, and one process decodes many
+stretches, as on Windows. A full game takes **18–21% less time** than with the processor alone and 10–13% less than with
+the six decoders that AMP22 always ran before. Clips, pairs, and play links were identical in every run.
+
+| Full-game analysis, in seconds | Week 16 Browns | Average | Week 7 Bengals | Average |
+|---|---:|---:|---:|---:|
+| AMP22 2.1.0 | 84.7 / 84.5 | 84.6 | | |
+| Processor only | 62.8 / 64.7 / 63.1 | 63.5 | 93.3 / 92.2 | 92.8 |
+| Commit `f0c461e`: 6 decoders, one process per stretch | 60.5 / 58.8 / 59.0 / 59.1 | 59.4 | 85.8 / 78.8 | 82.3 |
+| 4 decoders | 55.8 / 55.3 | 55.5 | 81.3 / 86.6 | 83.9 |
+| 6 decoders | 59.4 / 54.7 | 57.1 | | |
+| 8 decoders | 51.7 / 52.5 | 52.1 | 81.3 / 73.7 | 77.5 |
+| **12 decoders, the test's choice** | 52.1 / 50.9 / 51.5 / 52.5 / 52.5 | **51.9** | 76.4 / 70.9 | **73.7** |
+| 16 decoders | | | 74.4 / 71.1 | 72.8 |
+
+The last five settings use one process for many stretches. In the running app, the Browns film took
+45.6 / 45.3 / 45.3 s with the test's choice and 55.2 / 55.6 / 55.0 s with **Processor only**, taking turns.
+
+### What changed
+
+1. **One media engine process decodes many stretches.** Starting one and decoding a frame takes 0.19 s, against 0.07 s
+   for the processor. With a process for each stretch, 4, 6, 8, and 12 decoders took 60.6 / 60.6, 59.3 / 59.9,
+   58.5 / 58.0, and 57.2 / 58.6 s on the Browns film. Films with B-frames still get a process for each stretch.
+2. **The made-up film is the same on every computer.** Its bitrate was meant to be 8 Mbps, but depended on how many
+   threads the encoder started, and so on the number of cores: 7.5 Mbps with up to 6 threads, 6.1 with 12, 5.1 on this
+   Mac with 15, and 3.2 with 36. Fewer bits are easier for the processor, but not for the media engine:
+
+   | | Bitrate | Processor time per frame | Eight media engine decoders |
+   |---|---:|---:|---:|
+   | Four stretches of real film | 8.2–8.6 Mbps | 3.9–4.0 ms | 1,124–1,130 frames per second |
+   | Made-up film before | 5.0 Mbps | 2.9 ms | 1,153 |
+   | Made-up film now | 7.9 Mbps | 3.7 ms | 1,140 |
+
+3. **Macs try 4 and 12 decoders instead of 4, 8, and 12, and take twice as many turns.** Eight decoders came out about
+   7% faster than four and 3% slower than twelve. That is too close to the 5% that the test asks for, so noise decided.
+   The test takes 16.5 s now, instead of 12.
+
+| Speed compared with the processor alone | 4 decoders | 8 decoders | 12 decoders | Chosen |
+|---|---:|---:|---:|---|
+| Ten tests before | 1.0–1.1 times | 1.0–1.1 times | 1.0–1.2 times | 12 five times, 8 once, 4 once, the processor alone three times |
+| Ten tests now | 1.1–1.2 times | | 1.2–1.3 times | 12 nine times, 4 once |
+| Full games above, without reading the keyframes | 1.1–1.2 times | 1.2–1.3 times | 1.3 times | |
+
+Computers that were already tested are tested once more because of this. The corrected test was then
+[checked on Windows](#checked-again-with-the-corrected-test) too, where one of its decoder counts changed.
+
+Hardware helped with HEVC too. Results were again identical:
+
+| Eight minutes of the Browns film, re-encoded, two runs each | Processor only | 12 decoders |
+|---|---:|---:|
+| HEVC without B-frames | 17.8 / 17.6 s | 14.3 / 14.4 s |
+| H.264 with B-frames | 9.2 / 9.1 s | 9.0 / 9.1 s |
+
+### Tried and not used
+
+| Experiment | Result |
+|---|---|
+| 16 decoders | No clear gain over 12, and more memory |
+| The median of a test's turns instead of their average | Hardly steadier here. In a simulation of a laptop that keeps slowing down, it wrongly gave up on hardware in 10% of tests instead of 1% |
+| Having the test's decoders write every frame at once | No difference |
+| Decoding the longest stretches first | Not tried: with many stretches per process, the hardware decoders already finish within one or two seconds of each other |
+
+### Side effects
+
+The FFmpeg processes together held up to 2.5 GB in memory with 12 decoders, against 1.2 GB at `f0c461e` and 0.6 GB
+with the processor only. These sums count shared memory more than once and include memory that macOS can reclaim. A
+hardware decoder's own footprint was about 50 MB.
+
+### Machine and conditions
+
+AC power, macOS 27.4, Node 26.5.0, bundled FFmpeg 6.0. Settings ran in order and then back again, with at least 30 s
+between runs. Other desktop and remote-access apps stayed open and used about a quarter of the processor, sometimes more
+during the Bengals runs. The Mac was slower than when `f0c461e` was
+[first measured](#media-engine-decoding-and-a-calibrated-limit-measured-on-apple-silicon), so compare times within
+one table only. The first Bengals run with 8 decoders was disturbed by another command. The page cache was not controlled.
+
+### Not measured
+
+- Other Macs. One with less memory or fewer cores may do better with fewer decoders than the test picks. Intel Macs
+  have not been tried at all.
+- Playing one game on a Mac while another is analyzed.
+
+## A quick hardware test picks the decoder, measured on Windows
+
+Measured December 30, 2026, on the laptop described in
+[Selective scanning, measured on Windows](#selective-scanning-measured-on-windows).
+
+AMP22 now tests each computer once, in 10 to 20 seconds, and decodes film the way that was fastest there. On this
+laptop it picks Intel Quick Sync, which takes **49% less time for a full game** than the processor alone.
+Clips, pairs, and play links were identical in every run.
+
+| Full-game analysis, 2026 week 16 Browns | Elapsed, two runs each | Average | Less time than the processor only |
+|---|---:|---:|---:|
+| AMP22 2.1.0, earlier that day | 247.2 / 262.3 s | 254.8 s | |
+| Processor only | 209.4 / 203.8 s | 206.6 s | |
+| 3 Direct3D 11 decoders | 157.5 / 182.6 s | 170.1 s | 18% |
+| 6 Direct3D 11 decoders | 160.1 / 163.4 s | 161.8 s | 22% |
+| **6 Quick Sync decoders, the test's choice** | 114.3 / 96.0 s | 105.1 s | **49%** |
+
+| Other 2026 Ravens games, one run each | Processor only | 6 Quick Sync decoders | Less time | Clips, pairs, and play links |
+|---|---:|---:|---:|---|
+| Week 1 Colts | 337.0 s | 162.8 s | 52% | Identical |
+| Week 2 Saints | 295.4 s | 166.1 s | 44% | Identical |
+| Week 7 Bengals | 295.8 s | 154.8 s | 48% | Identical |
+
+In the running app, a new profile with the Browns film took 10.3 s for the test and then 118.8 s for the analysis,
+with the same plays. AMP22 2.1.0 took 250.8 s there.
+
+The settings ran in order and then back again, with at least 95 s of idle time before each run. Normal desktop and
+remote-access software kept using 2.2 to 3.6 of the 8 logical processors. Commands and conditions were otherwise the
+same as in the section below. The processor alone was faster there (184.8 s) because of the conditions, not the code:
+taking turns on six minutes of film, the new code averaged 28.0 s and that version 29.9 s, over eight runs each.
+
+### What changed
+
+1. **One hardware process decodes many stretches.** [The first attempt](#first-windows-attempt-one-process-per-stretch)
+   started a process for each stretch. Most stretches are two seconds long, and Quick Sync takes 0.7 s to start. Now
+   FFmpeg's concat demuxer gives each process a long list of stretches, and going on to the next one takes 0.05 s.
+   The processor's decoders take stretches from the ends of those lists, so that all finish together.
+2. **The processor's decoders yield to the hardware ones.** On Windows they run at a lower priority. At equal
+   priority, eight of them kept two Quick Sync decoders from delivering a single frame for 2.5 s.
+3. **Hardware has to match the processor on every film.** AMP22 first decodes two half-second pieces of the film both
+   ways and compares the time and score of every frame. If anything differs, the processor decodes the whole film. If
+   a decoder fails or stops responding later, the processor takes over its stretches. Two of six decoders were killed
+   in the middle of a game: the analysis took 121.0 s, and every candidate, clip, angle, pair, and play link was still
+   the same.
+4. **The test chooses the decoder and how many to run.** On this laptop, the first two changes make even Direct3D 11
+   worthwhile, which did not help before and is the only choice for AMD graphics.
+
+Hardware also helped with other encodings, again with identical results in every run:
+
+| Eight minutes of the Browns film, re-encoded, two runs each | Processor only | Direct3D 11 | 6 Quick Sync decoders |
+|---|---:|---:|---:|
+| H.264 with B-frames | 29.0 / 27.0 s | 23.6 / 23.8 s with 4 decoders | Not used |
+| HEVC without B-frames | 65.9 / 67.4 s | 57.3 / 43.8 s with 3 decoders | 47.3 / 36.2 s |
+| HEVC with B-frames | 40.5 / 30.3 s | 22.8 / 23.7 s with 3 decoders | Not used |
+
+Quick Sync and NVDEC cannot skip B-frames like the analysis does, so films with B-frames never use them. Where the test
+chose one of them, the processor decodes such films alone. Direct3D 11 can skip B-frames, with a process for each
+stretch, so using it for those films there is a possible next step.
+
+### How the test works
+
+FFmpeg makes four seconds of film in memory: a panning, grainy texture that decodes about as fast as recorded All-22
+film. Since its bitrate was [corrected](#the-hardware-test-corrected-and-measured-on-apple-silicon), from about 6 to
+7.9 Mbps on this laptop, it is 4% slower than four stretches of the Browns film with the processor, 8% with Quick Sync,
+and 5% with Direct3D 11. Those are averages of four to six runs; single runs with hardware were up to 24% off either
+way. Eight processor decoders and the hardware ones start, and then different sets of them take short turns, forward and
+backward, for seven to ten seconds. This laptop changes speed so much with its temperature that short measurements of
+the processor alone, one after another, ranged from 388 to 1,229 frames per second. Taking turns spreads such swings
+over every set. A turn is timed only once the decoders of the turn before have finished what they were given, which
+would otherwise favor more decoders. Each frame is also compared with the processor's.
+
+On Windows the test tries two and six decoders with Quick Sync, three and six with NVDEC, and three and six with
+Direct3D 11 if neither helps. On Macs it tries 4 and 12 media engine decoders. Hardware must be at least 10% faster than
+the processor alone to be used, and more decoders at least 5% faster than fewer.
+
+| Speed compared with the processor alone | Fewer decoders | 6 decoders | Chosen |
+|---|---:|---:|---|
+| Quick Sync, ten tests | 2: 1.3–1.7 times, average 1.6 | 1.8–2.3 times, average 2.0 | 6, every time |
+| Quick Sync with 3 decoders instead of 2, twenty tests | 3: 1.7–2.2 times, average 1.8 | 1.8–2.7 times, average 2.1 | 6 seventeen times, 3 three times |
+| Direct3D 11 without Quick Sync, ten tests | 3: 1.1–1.3 times, average 1.2 | 1.3–1.5 times, average 1.4 | 6, every time |
+| More processor decoders, which cannot help, ten tests before the correction | 3: 0.7–1.0 times, average 0.9 | 0.9–1.1 times, average 1.0 | The processor alone nine times, 6 once |
+| Full game above, Quick Sync | | 2.0 times | |
+| Full game below, Quick Sync | 2: 1.4 times | 1.8 times | |
+| Full game above, Direct3D 11 | 3: 1.2 times | 1.3 times | |
+
+The result is kept for each computer, identified by its processor and, on Windows, its graphics cards. A new card is
+tested too, and going back to an earlier one uses its result again. A test that never finishes, because a driver took
+AMP22 or the computer down, is not repeated by itself.
+
+### Checked again with the corrected test
+
+Measured later that evening on the same laptop and film. It was less busy then, with 1.3 to 1.8 of the 8 logical
+processors in use before the five runs where this was recorded, so compare times within one table only.
+
+| Full-game analysis, 2026 week 16 Browns | Elapsed | Average |
+|---|---:|---:|
+| Processor only | 154.0 s | |
+| 2 Quick Sync decoders | 106.8 s | |
+| 6 Quick Sync decoders at commit `f376c3a`, before the correction | 89.5 / 84.4 s | 87.0 s |
+| **6 Quick Sync decoders now, the test's choice** | 86.1 / 86.5 s | **86.3 s** |
+
+Every cut candidate, clip, pair, and play link was identical in all of them. In the running app, an analysis that
+started as AMP22 opened waited 11.3 s for the test and then took 101.5 s, with the same plays.
+
+The corrected film makes hardware score higher here too: taking turns, ten tests each, six Quick Sync decoders averaged
+2.0 times the speed of the processor alone, instead of 1.8 before.
+
+**The test now compares six Quick Sync decoders with two instead of three.** Six were 14% faster than three on average,
+but only 1% in the closest test, so noise sometimes decided. Three were chosen in 3 of 20 tests, and in 2 of 10 with the
+test from before the correction, although a full game takes about 17% longer with them (see the next table). Six are 31%
+faster than two on average. They won all ten tests above and eight of nine in the running app. This laptop sometimes
+slows down to a twentieth of its speed for several seconds, which can still spoil a test. Computers that were already
+tested are tested once more because of this.
+
+### Tried and not used
+
+These used nearly finished code, on the Browns game.
+
+| Experiment | Result |
+|---|---|
+| Three or four Quick Sync decoders | 117–126 s and 102–116 s, against 100–108 s with six |
+| Two or four processor decoders alongside six Quick Sync ones, instead of eight | 100–106 s and 104 s, against 104–108 s; no clear difference here, and eight suit faster processors |
+| Reading the keyframes with Quick Sync | 5.8 s instead of 12.2 s, with identical samples; a possible next step |
+| Reading the keyframes with Direct3D 11 | 22–24 s; slower |
+
+### Side effects
+
+- The 14 FFmpeg processes used up to 1.1 GB of memory together. Quick Sync ones took about 130 MB each, processor ones
+  44 MB.
+- Playing one game while another is analyzed stutters about as much as before: 36–52 frames per second for each angle
+  with Quick Sync and 35–44 with the processor only, instead of 60.
+
+### Not measured
+
+- NVIDIA and AMD graphics, other Intel graphics, and desktop PCs. The test tries their decoders, but its choices there
+  have not been compared with full games.
+
+### Trying it on another computer
+
+**Settings → Analysis → Film decoding** shows the test's results, and so does the first command below.
+`A22_HW_DECODERS=<count>[:<decoder>]` replaces the test's choice to measure any other: `qsv`, `cuvid` (NVDEC),
+`d3d11va`, `videotoolbox`, or another FFmpeg hwaccel, and `0` for the processor only.
+
+```powershell
+node -e "require('./src/main/hardware-test').testHardware().then((r) => console.table(r.results))"
+$env:A22_HW_DECODERS = "6:qsv"
+node scripts\benchmark-film.js $film --compare "$results\before" --out "$results\quick-sync"
+```
+
+The comparison must show identical clips and pairs. The benchmark records the setting, but not the processor time of
+hardware decoders that AMP22 stops because others finished their work.
+
+## First Windows attempt: one process per stretch
+
+Measured December 30, 2026, at commit `f0c461e`, against commit `803a90f` (AMP22 2.1.0). The section above replaced
+this approach.
+
+**Started once for each stretch, at the same priority as the processor's workers, hardware workers did not make the
+analysis clearly faster on this laptop.** The raised limit described in the next section did: the analysis takes 27%
+less time than in 2.1.0.
+
+| Full-game analysis, 2026 week 16 Browns | Elapsed, each run | Average | FFmpeg processor time | Decoded in hardware |
+|---|---:|---:|---:|---:|
+| 2.1.0 | 247.2 / 262.3 s | 254.8 s | 1,249 s | |
+| **No hardware workers** | 180.9 / 197.4 / 173.1 / 187.9 s | **184.8 s** | 899 s | |
+| 2 Direct3D 11 workers | 179.1 / 185.4 / 177.8 / 179.1 s | 180.4 s | 822 s | 20% |
+| 4 Direct3D 11 workers | 194.3 / 176.2 / 194.6 / 174.1 s | 184.8 s | 768 s | 33% |
+| 6 Direct3D 11 workers | 200.6 / 185.8 s | 193.2 s | 767 s | 41% |
+| 2 Quick Sync workers | 208.1 s | 208.1 s | 926 s | 10% |
+| 4 Quick Sync workers | 217.2 / 195.7 s | 206.5 s | 884 s | 18% |
+| 6 Quick Sync workers | 227.9 s | 227.9 s | 903 s | 22% |
+
+"Decoded in hardware" is the hardware workers' share of the 1,259 s of film that was decoded in full.
+
+Every run found the same 390 clips, 188 pairs, and 184 play links as 2.1.0. All 18 runs of the new code also
+agreed on every cut candidate and camera angle. The raised limit skips one of the 463 candidates that 2.1.0
+found; its score (0.0398) is below the sensitivity chosen for this film (0.04).
+
+Two Direct3D 11 workers averaged 4.4 s less than none, but identical runs without any differed by up to 24 s.
+Leaving out other programs, the analysis used 3% less processor time in total with two of them, 7% less with
+four, and 4–8% more with Quick Sync workers.
+
+### Why it did not help
+
+1. **Most stretches are short.** Of the 468 stretches decoded, 359 are about two seconds long, a single keyframe
+   interval, and each one starts FFmpeg again. Decoding a single frame that way took 0.1 s in software, 0.2 s with
+   Direct3D 11, and 0.7 s with Quick Sync.
+2. **Copying frames back is slow**, except with Quick Sync's own decoder:
+
+   | One FFmpeg process, with nothing else decoding | Frames per second | Processor time per frame |
+   |---|---:|---:|
+   | Software, one thread | 183–219 | 4.5–5.3 ms |
+   | Direct3D 11, `-hwaccel d3d11va` | 129–166 | 2.8–5.0 ms |
+   | DXVA2, `-hwaccel dxva2` | 153–180 | 3.3–4.3 ms |
+   | Quick Sync, `-hwaccel qsv -hwaccel_output_format nv12` | 154–171 | 8.6–9.5 ms |
+   | Quick Sync, `-c:v h264_qsv` | 713–741 | 1.8 ms |
+
+   All of them gave exactly the same scene scores as software, byte for byte, for every frame of three one-minute
+   stretches from the start, middle, and end of the film (10,890 frames).
+3. **The processor is already full.** Eight software workers use all eight logical processors. During the analysis
+   a Direct3D 11 worker reached only 30–54 frames per second, and each software worker slowed down from about 59
+   to 32–51.
+
+The Quick Sync runs in the first table used a temporary copy of AMP22 with `-c:v h264_qsv`.
+
+### What came of it
+
+In a separate test outside AMP22, two to six long-running Quick Sync processes decoded and shrank the same 468
+stretches in 75–96 s, instead of 165–170 s for eight software workers. All 75,687 shrunken frames were identical to
+software's. The section above builds on that.
+
+### Machine and conditions
+
+The laptop, film, and play weights are the ones in
+[Selective scanning, measured on Windows](#selective-scanning-measured-on-windows), with Intel Iris Xe graphics
+(driver 32.0.101.7026), AC power, and the Balanced plan. Worker counts went up and then back down, with at least
+95 s of idle time before each run. Every run averaged 86–89 °C, and the reported processor performance fell below
+20% of base speed at times. Normal desktop and remote-access software kept running. It used 2.0 to 3.1 of the
+8 logical processors in the ten runs where this was recorded, usually more in the slower ones. The page cache was not
+controlled.
+
+## Media engine decoding and a calibrated limit, measured on Apple silicon
+
+Measured December 30, 2026, against commit `803a90f` (AMP22 2.1.0).
+
+| Full-game analysis | 2.1.0 | Now | Change |
+|---|---:|---:|---:|
+| 2026 week 16 Browns, elapsed, two runs each | 76.9 / 81.1 s | 54.5 / 54.8 s | **31% less** |
+| 2026 week 7 Bengals, elapsed, two runs each | 102.7 / 100.2 s | 71.3 / 69.4 s | **30% less** |
+| FFmpeg processor time, Browns / Bengals | 606 / 821 s | 351 / 486 s | 42% less |
+| Clips, pairs, and play links | | | Identical in every run |
+
+### What changed
+
+1. **The media engine decodes alongside the processor.** On Apple silicon, six extra FFmpeg workers decode
+   stretches with VideoToolbox while the eight usual workers keep decoding in software. H.264 and HEVC decoding
+   is exact, so the scene scores were byte-for-byte identical to software decoding, here and in the comparison
+   runs below. The media engine is slower than the processor on a single stretch (about 160 frames per
+   second), but it reached about 600 with four streams and 690 with six. Its workers still use some processor
+   time to copy and shrink frames, so the analysis is still limited by the processor and more workers add
+   little: 2, 4, 6, and 8 took 71.5, 67–69, 66.4, and 65.2 s on the Browns film, against 76–83 s with none.
+   This applies only to 8-bit 4:2:0 H.264 and HEVC. If a hardware decode fails, that stretch is decoded in
+   software, and so is every stretch after it. Since then, each worker decodes many stretches, and
+   [the hardware test](#the-hardware-test-corrected-and-measured-on-apple-silicon) decides how many workers to run; six is
+   what AMP22 uses without one.
+2. **The limit for decoding a stretch was raised from 1.5 to 2**, after checking it on all eleven full games
+   available, not just one. Each game was first analyzed by decoding every frame, as ground truth. Then the
+   selective analysis ran at both limits.
+
+### Checking the limit on eleven games
+
+All are 2026 Ravens All-22 recordings: 1920×1080 H.264 at 60000/1001 fps without B-frames, 4.4–6.0 GB each,
+with a keyframe every 2 s (week 16) or 4 s (all others). Play weights came from the play-by-play, as in the app.
+Times include media engine decoding at both limits.
+
+| Game | Every frame | Limit 1.5 | Limit 2 | Same as every frame |
+|---|---:|---:|---:|---|
+| Week 1 Colts | 223 s | 97.6 s | 82.3 s | Yes |
+| Week 2 Saints | 209 s | 72.1 s | 74.1 s | Yes |
+| Week 3 Cowboys | 245 s | 111.8 s | 96.0 s | Yes |
+| Week 4 Titans | 234 s | 89.7 s | 93.3 s | Yes |
+| Week 5 Falcons | 271 s | 105.6 s | 79.6 s | Yes |
+| Week 6 Browns | 225 s | 90.5 s | 70.4 s | Pairs and links yes; see below |
+| Week 7 Bengals | 223 s | 84.7 s | 70.1 s | Yes |
+| Week 8 Bills | 244 s | 94.5 s | 80.9 s | Yes |
+| Week 9 Jaguars | 207 s | 76.2 s | 88.8 s | Yes |
+| Week 10 Chargers | 220 s | 94.0 s | 75.3 s | Yes |
+| Week 16 Browns | 266 s | 66.7 s | 52.8 s | Yes |
+| **Total** | **2,567 s** | **983 s** | **864 s** | |
+
+At both limits, every game produced the same clips, pairs (start and end), and play links as each other.
+In ten games they also matched the full scan. In week 6 Browns, both limits miss a 0.5 s flash inside one
+continuous shot, so one clip is not split in three. The camera is the same on both sides of the flash, so
+neither keyframe check can see it. No pair or play link changes.
+
+A higher limit decodes less at first, but more clips can then fail to pair up and need a second look. That is
+why three games took a few seconds longer. Overall, analysis took 12% less time.
+
+The limit is not a minimum for real cuts. Short clips that start and end within one keyframe stretch can leave
+keyframes on both sides that look alike, with a change as low as 0.1. Those clips do not pair up, and the
+double-check finds them at either limit. In a synthetic test, a brightness jump of 40 gray levels with
+identical lines no longer counts as suspect by itself; 50 levels still does.
+
+### Tried and not used
+
+| Experiment | Result |
+|---|---|
+| Keyframe sampling on the media engine | Identical frames, but 24.5 s instead of 7.2 s; software already uses about six cores |
+| `-skip_loop_filter all` | 20% less decoding time, but changes the frames, and so the scores |
+| `-flags2 +fast` | No measurable difference |
+| Starting fewer FFmpeg processes | Opening the film takes 0.05 s, so 513 processes cost little. Media engine ones take longer to start, and fewer of those [did help](#the-hardware-test-corrected-and-measured-on-apple-silicon) |
+
+Shrinking each frame to 64×36 still costs about 30% of the processor time in a software scan of this film.
+FFmpeg 6.0 has no VideoToolbox scaler, and other scaling methods change the scores.
+
+### Machine and conditions
+
+10-core Apple M1 Pro, 32 GB, macOS on AC power, Node 26.5.0, bundled FFmpeg 6.0. Each run was a fresh Node
+process with at least 10 s between runs. Other desktop apps stayed open, and the page cache was not controlled.
+The 2.1.0 and new runs alternated.
+
 ## Selective scanning, measured on Windows
 
 Measured December 29, 2026, against commit `dda053f` (AMP22 2.0.0).
@@ -76,8 +465,8 @@ angles differ by 0.016 on average (0.18 at most, on a scale of -1 to 1) because 
 sideline and end zone clips remain as clearly separated as before.
 
 To test the limit itself, every frame's exact score was recorded once, and the selection was replayed against
-that record with other limits, including unreasonable ones. The app uses 1.5; the smallest change at any clip
-boundary was 2.0.
+that record with other limits, including unreasonable ones. The app used 1.5 (it now uses 2; see the
+eleven-game check above); the smallest change at any clip boundary was 2.0.
 
 | Limit | Decoded at first | Decoded in total | Pairs without the double-check | Pairs with it | Play links with it |
 |---:|---:|---:|---:|---:|---|
@@ -149,8 +538,8 @@ game.
 
 - One game, one laptop. The re-encoded files share its footage. AMD, NVIDIA, and newer Intel systems, hard
   disks, and Macs were not measured.
-- The limit was chosen on this film. On other film a cut could fall below it; the double-check is there to
-  find it, at the cost of decoding more.
+- The limit was chosen on this film; the eleven-game check above was done later. On other film a cut could
+  fall below it; the double-check is there to find it, at the cost of decoding more.
 - Macs use the same selective scan, and Intel Macs the same scaler setting. Gather instructions exist only on
   Intel and AMD processors, so Apple silicon is not affected.
 

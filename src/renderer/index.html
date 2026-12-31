@@ -648,6 +648,20 @@
         <label>Play list width
           <input id="set-sidebar-width" type="range" min="300" max="560" step="10" />
         </label>
+        <div class="span2">
+          <label>Film decoding
+            <select id="set-decoding"><option value="auto">Automatic — the fastest way on this computer (recommended)</option><option value="processor">Processor only</option></select>
+          </label>
+          <p id="hardware-test-status" class="muted small" role="status" aria-live="polite"></p>
+          <div class="row">
+            <button id="hardware-test-run" type="button">Test again</button>
+            <span class="muted small"><span id="hardware-test-reason">Useful after a graphics driver update, or if other apps were busy during the test.</span> Every method finds the same plays.</span>
+          </div>
+          <details id="hardware-test-details">
+            <summary>Test results, compared with the processor alone</summary>
+            <table id="hardware-test-results"></table>
+          </details>
+        </div>
       </div>
       <h3 id="settings-export" class="settings-anchor">Clip export defaults</h3>
       <div class="grid">

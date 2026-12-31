@@ -71,8 +71,8 @@ function compareAnalyses(before, after) {
   };
 }
 
-/** Running media tools and AMP22 apps. Windows does not list a process's parent here. */
-function mediaJobs() {
+/** Everything that is running. Windows does not list a process's parent here. */
+function processes() {
   const result = windows
     ? cp.spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true })
     : cp.spawnSync('/bin/ps', ['-axo', 'pid,ppid,comm'], { encoding: 'utf8' });
@@ -80,9 +80,21 @@ function mediaJobs() {
   return result.stdout.split('\n').flatMap((line) => {
     const m = windows ? /^"([^"]+)","(\d+)"/.exec(line) : /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
     if (!m) return [];
-    const job = windows ? { name: m[1], pid: Number(m[2]) } : { name: path.basename(m[3].trim()), pid: Number(m[1]), parent: Number(m[2]) };
-    return /^(?:ffmpeg|ffprobe|AMP22|Electron)(?:\.exe)?$/i.test(job.name) ? [job] : [];
+    return [windows ? { name: m[1], pid: Number(m[2]) } : { name: path.basename(m[3].trim()), pid: Number(m[1]), parent: Number(m[2]) }];
   });
+}
+
+/** Running media tools and AMP22 apps. */
+function mediaJobs() {
+  return processes().filter(({ name }) => /^(?:ffmpeg|ffprobe|AMP22|Electron)(?:\.exe)?$/i.test(name));
+}
+
+/** Kills the tool that /usr/bin/time is running. Killing time alone would leave the tool decoding. */
+function killTimedTool(time, signal) {
+  if (time.exitCode !== null || time.signalCode !== null) return;
+  for (const { pid } of processes().filter(({ parent }) => parent === time.pid)) {
+    try { process.kill(pid, signal); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+  }
 }
 
 function processorTimes() {
@@ -116,6 +128,7 @@ async function main() {
     revision: cp.spawnSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }).stdout.trim(),
     mediaHash: crypto.createHash('sha256').update(fs.readFileSync(path.join(source, 'main/media.js'))).digest('hex'),
     host: { model: os.cpus()[0].model, cpus: os.cpus().length, memory: os.totalmem(), platform: os.release(), node: process.version },
+    hardwareDecoders: process.env.A22_HW_DECODERS ?? 'default',
     ffmpeg: cp.execFileSync(ffmpeg, ['-version'], { encoding: 'utf8' }).split('\n').slice(0, 3),
     film: { bytes: statBefore.size, mtimeMs: statBefore.mtimeMs },
     cache: 'Fresh Node process and uncached analysis; OS page cache not purged or controlled. No pre-read of film.',
@@ -195,13 +208,7 @@ async function main() {
     active.add(child.pid);
     const kill = child.kill.bind(child);
     if (!windows) child.kill = (signal) => {
-      // Killing time alone would leave its FFmpeg child decoding after cancellation.
-      if (child.exitCode === null && child.signalCode === null) {
-        const children = cp.spawnSync('/bin/ps', ['-o', 'pid=', '-P', String(child.pid)], { encoding: 'utf8' });
-        for (const pid of (children.stdout || '').trim().split(/\s+/).filter(Boolean)) {
-          try { process.kill(Number(pid), signal); } catch (e) { if (e.code !== 'ESRCH') throw e; }
-        }
-      }
+      killTimedTool(child, signal);
       return kill(signal);
     };
     let stderr = '';
@@ -318,4 +325,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exitCode = 1; });
-module.exports = { options, compareAnalyses };
+module.exports = { options, compareAnalyses, killTimedTool };
