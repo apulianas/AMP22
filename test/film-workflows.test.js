@@ -190,6 +190,12 @@ async function exerciseWorkflows({ app, win }) {
   await js(`$('btn-settings').click()`);
   const pane = () => js(`[...document.querySelectorAll('#settings-panes > section')].filter(section => section.getClientRects().length).map(section => section.id).join() + ':' + $('settings-title').textContent`);
   assert.equal(await pane(), 'settings-general:General');
+  assert.equal(await js(`(() => {
+    const box = element => element.getBoundingClientRect();
+    const panel = box(document.querySelector('.settings-panel')), footer = box(document.querySelector('.settings-panel > .actions'));
+    return footer.left >= box(document.querySelector('.settings-sidebar')).right - 1 && footer.bottom <= panel.bottom &&
+      box($('set-save')).bottom < panel.bottom && box($('settings-panes')).bottom <= footer.top + 1;
+  })()`), true, 'the Settings footer stays inside the panel, beside the sidebar');
   await js(`$('settings-nav').querySelector('[aria-selected="true"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))`);
   assert.equal(await pane(), 'settings-about:About', 'arrow keys wrap around the sidebar');
   assert.equal(await js(`document.activeElement.id`), 'settings-tab-about');

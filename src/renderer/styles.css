@@ -501,7 +501,7 @@ body[data-theme="light"] .panel { color-scheme: light; }
 #settings-nav svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 #settings-title { margin: 0; padding: 18px 24px 12px; font-size: calc(18px * var(--ui-scale)); }
 #settings-panes { padding: 0 24px 24px; overflow-y: auto; scrollbar-gutter: stable; }
-.settings-panel > .actions { position: static; margin: 0; padding: 12px 24px; border-top: 1px solid var(--border); }
+.panel.settings-panel > .actions { position: static; margin: 0; padding: 12px 24px; border-top: 1px solid var(--border); }
 #settings h3 { margin: 20px 0 8px; font-size: calc(13px * var(--ui-scale)); }
 #settings section > h3:first-child { margin-top: 4px; }
 .set-group { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; }
