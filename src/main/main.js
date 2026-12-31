@@ -14,7 +14,7 @@ const { DataService } = require('./data');
 const { CollegeData } = require('./college-data');
 const { JsonStore } = require('./store');
 const { UpdateService } = require('./updates');
-const { HardwareTest } = require('./hardware-test');
+const { HardwareTest, thisMachine } = require('./hardware-test');
 const settingsMod = require('../shared/settings');
 const schedule = require('../shared/schedule');
 const films = require('../shared/films');
@@ -493,7 +493,7 @@ app.setPath('userData', process.env.A22_USER_DATA
   ? path.resolve(process.env.A22_USER_DATA)
   : path.join(app.getPath('appData'), 'A22 Film Tool'));
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   installApplicationMenu();
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIcon);
   const ud = app.getPath('userData');
@@ -513,7 +513,10 @@ app.whenReady().then(() => {
     store: new JsonStore(path.join(ud, 'updates.json'), {}),
     openExternal: (url) => shell.openExternal(url),
   });
+  // Macs come with their graphics hardware, so it does not tell them apart.
+  const { gpuDevice } = process.platform === 'win32' ? await app.getGPUInfo('basic').catch(() => ({})) : {};
   hardwareTest = new HardwareTest({
+    machine: thisMachine(gpuDevice),
     store: new JsonStore(path.join(ud, 'hardware-test.json'), {}),
     onChange: (status) => { if (win && !win.isDestroyed()) win.webContents.send('hardware-test:changed', status); },
   });

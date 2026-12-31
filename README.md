@@ -82,11 +82,11 @@ In this running-app capture, the actual 2026 Jaguars at Ravens All-22 was previo
 
 ### Hardware test
 
-Computers differ a lot in how fast they decode video, and in whether their graphics hardware helps. The first time you open this version, AMP22 spends 10 to 20 seconds finding out, then analyzes film the fastest way it found. On Windows it compares the processor alone with Intel Quick Sync and NVIDIA NVDEC, or with Direct3D 11 if neither helps, which works with AMD graphics too. On Macs it compares different numbers of media engine decoders. The test runs once per computer, in the background, on a made-up clip. If you start an analysis right away, it waits for the test to finish.
+Computers differ a lot in how fast they decode video, and in whether their graphics hardware helps. The first time you open this version, AMP22 spends 10 to 20 seconds finding out, then analyzes film the fastest way it found. On Windows it compares the processor alone with Intel Quick Sync and NVIDIA NVDEC, or with Direct3D 11 if neither helps, which works with AMD graphics too. On Macs it compares different numbers of media engine decoders. The test runs once per computer, and on Windows once for each new graphics card, in the background, on a made-up clip. If you start an analysis right away, it waits for the test to finish.
 
 **Every method finds the same plays.** Before using graphics hardware on a film, AMP22 checks that it scores that film's frames exactly like the processor. If it does not, or if it fails partway, the processor does that work instead.
 
-**Settings → Analysis → Film decoding** shows the results. **Test again** repeats the test, which helps after you change your graphics card or its driver, after a macOS update, or if other apps were busy the first time. **Processor only** turns graphics hardware off. If a test never finishes because the computer or AMP22 crashed, AMP22 does not repeat it by itself.
+**Settings → Analysis → Film decoding** shows the results. **Test again** repeats the test, which helps after a graphics driver or macOS update, or if other apps were busy the first time. **Processor only** turns graphics hardware off. If a test never finishes because the computer or AMP22 crashed, AMP22 does not repeat it by itself.
 
 This running-app capture shows the actual result on a Windows laptop with an Intel Core i7-1185G7 and no NVIDIA graphics.
 
@@ -671,7 +671,7 @@ The Film Room/Analysis Lab workspace preference and Analysis Lab package rules a
 | `settings.json` | Settings |
 | `games.json` | Film format, single/split file paths, and separate fixes/offsets for each game and split-team perspective |
 | `updates.json` | Latest release version dismissed with Later or opened for download |
-| `hardware-test.json` | Hardware test results for each computer this profile has been used on |
+| `hardware-test.json` | Hardware test results for each computer, and on Windows each set of graphics cards, this profile has been used with |
 | `cloud-providers.json` | Explicitly configured cloud model IDs and OS-protected encrypted API keys; no questions or answers |
 | `analysis/` | Cached film analysis |
 | `cache/` | Downloaded schedule and play-by-play |

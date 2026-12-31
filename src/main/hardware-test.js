@@ -23,6 +23,8 @@ const METHODS = {
 const WORTHWHILE = 1.1;
 const NOTICEABLE = 1.05;
 const TIME_LIMIT = 90000;
+// Its software renderer is listed as graphics hardware, too.
+const MICROSOFT = 0x1414;
 
 const FRAME_BYTES = 64 * 36 * 1.5;
 const LUMA_BYTES = 64 * 36;
@@ -268,8 +270,15 @@ class HardwareTest {
   }
 }
 
-function thisMachine() {
-  return [VERSION, process.platform, process.arch, os.cpus()[0]?.model.trim(), os.cpus().length].join('|');
+/**
+ * Identifies a computer by its processor and graphics hardware (`gpuDevice` from Electron), so that a new graphics card
+ * is tested too. Results for the cards before it are kept.
+ */
+function thisMachine(gpus = []) {
+  const cards = gpus
+    .filter(({ vendorId }) => vendorId !== MICROSOFT)
+    .map(({ vendorId, deviceId }) => `${vendorId.toString(16)}:${deviceId.toString(16)}`);
+  return [VERSION, process.platform, process.arch, os.cpus()[0]?.model.trim(), os.cpus().length, ...new Set(cards.sort())].join('|');
 }
 
-module.exports = { HardwareTest, testHardware, sampleFilm, takeTurns, choose };
+module.exports = { HardwareTest, testHardware, sampleFilm, takeTurns, choose, thisMachine };

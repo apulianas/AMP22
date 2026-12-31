@@ -176,7 +176,8 @@ the processor alone to be used, and more decoders at least 5% faster than fewer.
 | Full game below, Quick Sync | 2: 1.4 times | 1.8 times | |
 | Full game above, Direct3D 11 | 3: 1.2 times | 1.3 times | |
 
-The result is kept for each computer, identified by its processor. A test that never finishes, because a driver took
+The result is kept for each computer, identified by its processor and, on Windows, its graphics cards. A new card is
+tested too, and going back to an earlier one uses its result again. A test that never finishes, because a driver took
 AMP22 or the computer down, is not repeated by itself.
 
 ### Checked again with the corrected test

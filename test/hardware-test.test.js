@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { HardwareTest, testHardware, sampleFilm, takeTurns, choose } = require('../src/main/hardware-test');
+const { HardwareTest, testHardware, sampleFilm, takeTurns, choose, thisMachine } = require('../src/main/hardware-test');
 
 test('hardware is chosen only when clearly faster, with no more decoders than help', () => {
   const quickSync = (count, speed) => ({ decoder: 'qsv', name: 'Intel Quick Sync', count, speed });
@@ -111,6 +111,19 @@ test('each computer is tested once, and everyone who asks waits for the same tes
   await tested;
   assert.equal(moved.hardware.choice().count, 0);
   assert.deepEqual(service({ store: moved.stored() }).hardware.choice(), outcome.choice);
+});
+
+test('a new graphics card makes it another computer, but the displays of a remote session do not', () => {
+  const intel = { vendorId: 0x8086, deviceId: 0x9a49 };
+  const nvidia = { vendorId: 0x10de, deviceId: 0x2684 };
+  const microsoft = { vendorId: 0x1414, deviceId: 0x8c };
+  const machine = thisMachine([intel]);
+  assert.match(machine, /\|8086:9a49$/);
+  // Windows lists a card once for every way to prefer it.
+  assert.equal(thisMachine([intel, intel, microsoft]), machine);
+  assert.notEqual(thisMachine([intel, nvidia]), machine);
+  assert.equal(thisMachine([intel, nvidia]), thisMachine([nvidia, intel]));
+  assert.equal(machine, `${thisMachine()}|8086:9a49`, 'without a list, as on Macs, the processor identifies it');
 });
 
 test('a test that takes the computer down is not repeated by itself, but one that is stopped is', async () => {
