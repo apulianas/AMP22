@@ -4293,6 +4293,7 @@ async function refreshParticipation(automatic = false) {
   const init = await window.api.init();
   $('app-version').textContent = `AMP22 ${init.version}`;
   $('share-reveal').textContent = init.platform === 'darwin' ? 'Show in Finder' : init.platform === 'win32' ? 'Show in File Explorer' : 'Show in folder';
+  if (init.platform === 'darwin') $('hardware-test-reason').textContent = 'Useful after a macOS update, or if other apps were busy during the test.';
   applySettings(init.settings);
   window.api.onParticipationChanged(() => refreshParticipation(true));
   window.api.onHardwareTest(renderHardwareTest);

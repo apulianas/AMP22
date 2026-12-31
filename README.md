@@ -86,7 +86,7 @@ Computers differ a lot in how fast they decode video, and in whether their graph
 
 **Every method finds the same plays.** Before using graphics hardware on a film, AMP22 checks that it scores that film's frames exactly like the processor. If it does not, or if it fails partway, the processor does that work instead.
 
-**Settings → Analysis → Film decoding** shows the results. **Test again** repeats the test, for example after you change your graphics card or its driver, and **Processor only** turns graphics hardware off. If a test never finishes because the computer or AMP22 crashed, AMP22 does not repeat it by itself.
+**Settings → Analysis → Film decoding** shows the results. **Test again** repeats the test, which helps after you change your graphics card or its driver, after a macOS update, or if other apps were busy the first time. **Processor only** turns graphics hardware off. If a test never finishes because the computer or AMP22 crashed, AMP22 does not repeat it by itself.
 
 This running-app capture shows the actual result on a Windows laptop with an Intel Core i7-1185G7 and no NVIDIA graphics.
 
