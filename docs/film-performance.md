@@ -52,7 +52,8 @@ The last five settings use one process for many stretches. In the running app, t
 | Ten tests now | 1.1–1.2 times | | 1.2–1.3 times | 12 nine times, 4 once |
 | Full games above, without reading the keyframes | 1.1–1.2 times | 1.2–1.3 times | 1.3 times | |
 
-Computers that were already tested are tested once more because of this.
+Computers that were already tested are tested once more because of this. The corrected test was then
+[checked on Windows](#checked-again-with-the-corrected-test) too, where one of its decoder counts changed.
 
 Hardware helped with HEVC too. Results were again identical:
 
@@ -86,8 +87,6 @@ one table only. The first Bengals run with 8 decoders was disturbed by another c
 
 ### Not measured
 
-- **The corrected test on Windows.** Its film is now harder for the processor there too, so hardware may score somewhat
-  higher than in the section below. How Windows decodes film has not changed.
 - Other Macs. One with less memory or fewer cores may do better with fewer decoders than the test picks. Intel Macs
   have not been tried at all.
 - Playing one game on a Mac while another is analyzed.
@@ -154,28 +153,56 @@ stretch, so using it for those films there is a possible next step.
 ### How the test works
 
 FFmpeg makes four seconds of film in memory: a panning, grainy texture that decodes about as fast as recorded All-22
-film with the processor, Quick Sync, and Direct3D 11 (10–15% slower in each case; its bitrate has been
-[corrected](#the-hardware-test-corrected-and-measured-on-apple-silicon) since). Eight processor decoders and the
-hardware ones start, and then different sets of them take short turns, forward and backward, for seven to ten seconds.
-This laptop changes speed so much with its temperature that short measurements of the processor alone, one after
-another, ranged from 388 to 1,229 frames per second. Taking turns spreads such swings over every set. A turn is timed
-only once the decoders of the turn before have finished what they were given, which would otherwise favor more
-decoders. Each frame is also compared with the processor's.
+film. Since its bitrate was [corrected](#the-hardware-test-corrected-and-measured-on-apple-silicon), from about 6 to
+7.9 Mbps on this laptop, it is 4% slower than four stretches of the Browns film with the processor, 8% with Quick Sync,
+and 5% with Direct3D 11. Those are averages of four to six runs; single runs with hardware were up to 24% off either
+way. Eight processor decoders and the hardware ones start, and then different sets of them take short turns, forward and
+backward, for seven to ten seconds. This laptop changes speed so much with its temperature that short measurements of
+the processor alone, one after another, ranged from 388 to 1,229 frames per second. Taking turns spreads such swings
+over every set. A turn is timed only once the decoders of the turn before have finished what they were given, which
+would otherwise favor more decoders. Each frame is also compared with the processor's.
 
-On Windows the test tries three and six decoders with Quick Sync and with NVDEC, and with Direct3D 11 if neither
-helps. On Macs it tries 4 and 12 media engine decoders. Hardware must be at least 10% faster than the processor
-alone to be used, and more decoders at least 5% faster than fewer.
+On Windows the test tries two and six decoders with Quick Sync, three and six with NVDEC, and three and six with
+Direct3D 11 if neither helps. On Macs it tries 4 and 12 media engine decoders. Hardware must be at least 10% faster than
+the processor alone to be used, and more decoders at least 5% faster than fewer.
 
-| Speed compared with the processor alone | 3 decoders | 6 decoders | Chosen |
+| Speed compared with the processor alone | Fewer decoders | 6 decoders | Chosen |
 |---|---:|---:|---|
-| Quick Sync, ten tests | 1.4–2.0 times, average 1.7 | 1.8–2.6 times, average 2.0 | 6, every time |
-| Direct3D 11 without Quick Sync, ten tests | 1.0–1.4 times, average 1.2 | 1.2–1.5 times, average 1.3 | 6 nine times, 3 once |
-| More processor decoders, which cannot help, ten tests | 0.7–1.0 times, average 0.9 | 0.9–1.1 times, average 1.0 | The processor alone nine times, 6 once |
+| Quick Sync, ten tests | 2: 1.3–1.7 times, average 1.6 | 1.8–2.3 times, average 2.0 | 6, every time |
+| Quick Sync with 3 decoders instead of 2, twenty tests | 3: 1.7–2.2 times, average 1.8 | 1.8–2.7 times, average 2.1 | 6 seventeen times, 3 three times |
+| Direct3D 11 without Quick Sync, ten tests | 3: 1.1–1.3 times, average 1.2 | 1.3–1.5 times, average 1.4 | 6, every time |
+| More processor decoders, which cannot help, ten tests before the correction | 3: 0.7–1.0 times, average 0.9 | 0.9–1.1 times, average 1.0 | The processor alone nine times, 6 once |
 | Full game above, Quick Sync | | 2.0 times | |
-| Full game above, Direct3D 11 | 1.2 times | 1.3 times | |
+| Full game below, Quick Sync | 2: 1.4 times | 1.8 times | |
+| Full game above, Direct3D 11 | 3: 1.2 times | 1.3 times | |
 
 The result is kept for each computer, identified by its processor. A test that never finishes, because a driver took
 AMP22 or the computer down, is not repeated by itself.
+
+### Checked again with the corrected test
+
+Measured later that evening on the same laptop and film. It was less busy then, with 1.3 to 1.8 of the 8 logical
+processors in use before the five runs where this was recorded, so compare times within one table only.
+
+| Full-game analysis, 2026 week 16 Browns | Elapsed | Average |
+|---|---:|---:|
+| Processor only | 154.0 s | |
+| 2 Quick Sync decoders | 106.8 s | |
+| 6 Quick Sync decoders at commit `f376c3a`, before the correction | 89.5 / 84.4 s | 87.0 s |
+| **6 Quick Sync decoders now, the test's choice** | 86.1 / 86.5 s | **86.3 s** |
+
+Every cut candidate, clip, pair, and play link was identical in all of them. In the running app, an analysis that
+started as AMP22 opened waited 11.3 s for the test and then took 101.5 s, with the same plays.
+
+The corrected film makes hardware score higher here too: taking turns, ten tests each, six Quick Sync decoders averaged
+2.0 times the speed of the processor alone, instead of 1.8 before.
+
+**The test now compares six Quick Sync decoders with two instead of three.** Six were 14% faster than three on average,
+but only 1% in the closest test, so noise sometimes decided. Three were chosen in 3 of 20 tests, and in 2 of 10 with the
+test from before the correction, although a full game takes about 17% longer with them (see the next table). Six are 31%
+faster than two on average. They won all ten tests above and eight of nine in the running app. This laptop sometimes
+slows down to a twentieth of its speed for several seconds, which can still spoil a test. Computers that were already
+tested are tested once more because of this.
 
 ### Tried and not used
 

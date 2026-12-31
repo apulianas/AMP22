@@ -7,15 +7,16 @@ const { run, ffmpegFlags, decoderArgs, processorDecoders } = require('./media');
 
 // Raise this when the methods change, or how they decode film (with a new FFmpeg, for example), so that every
 // computer is tested once more.
-const VERSION = 2;
+const VERSION = 3;
+// Neighboring counts can be too close to tell apart. On a Core i7-1185G7, 3 of 20 tests chose 3 Quick Sync decoders over
+// 6, though a full game takes about 17% longer with 3. On an M1 Pro, 8 media engine decoders are only 3% slower than 12.
 const METHODS = {
   win32: [
-    { decoder: 'qsv', name: 'Intel Quick Sync', counts: [3, 6] },
+    { decoder: 'qsv', name: 'Intel Quick Sync', counts: [2, 6] },
     { decoder: 'cuvid', name: 'NVIDIA NVDEC', counts: [3, 6] },
     // Works with any graphics hardware, but is slower than the two above where they work.
     { decoder: 'd3d11va', name: 'Direct3D 11', counts: [3, 6], lastResort: true },
   ],
-  // Neighboring counts are too close to tell apart: 8 decoders are only 3% slower than 12 on an M1 Pro.
   darwin: [{ decoder: 'videotoolbox', name: 'Apple media engine', counts: [4, 12] }],
 };
 // Hardware has to be this much faster than the processor alone to be used, and more decoders this much faster than fewer.
