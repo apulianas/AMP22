@@ -764,8 +764,8 @@ test('NGS-only filters and disagreement details keep flags separate from numeric
   assert.equal(r.S.plays[0].charting.box, 6);
   r.S.curPlay = 0;
   r.renderInfo();
-  assert.match(r.elements.get('play-adv').innerHTML, /NFL Pro \/ NGS: NGS blitz/);
-  assert.match(r.elements.get('play-adv').innerHTML, /class="tag warning">Data disagreement: Motion · FTN No retained; NFL Pro Yes/);
+  assert.match(r.elements.get('play-source-list').innerHTML, /NFL Pro \/ NGS: NGS blitz/);
+  assert.match(r.elements.get('play-adv').innerHTML, /class="play-warning">Data disagreement: Motion · FTN No retained; NFL Pro Yes/);
 });
 
 test('saving presets persists a deep snapshot, rejects duplicate names, reports failures and deletes without clearing filters', async () => {

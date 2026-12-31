@@ -163,6 +163,10 @@ test('attach ignores special teams and keeps 2023+ on-field names, positions, an
   assert.deepEqual(play.charting, { qbLocation: 'Under center', backfield: 1, box: 7, motion: true });
   assert.deepEqual(play.onField.offense[1], { id: '00-2', name: 'Derrick Henry', position: 'RB', number: '22' });
   assert.deepEqual(advanced.tags(play), ['11 personnel', '4-3 base', 'Under center', '1 in backfield', 'Motion', '7 in box']);
+  assert.deepEqual(advanced.details(play), {
+    offense: [['Personnel', '11'], ['Alignment', 'Under center, 1 in backfield'], ['Pre-snap', 'Motion']],
+    defense: [['Package', '4-3 base'], ['Box', '7']],
+  });
 
   const kick = plays.normalizePlay({ play_id: '6', play_type: 'kickoff', desc: 'kick' });
   advanced.attach(kick, { offense_personnel: '1 K' }, { is_motion: 'FALSE' });

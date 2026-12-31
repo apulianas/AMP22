@@ -50,10 +50,11 @@ function installApplicationMenu() {
       if (win && !win.isDestroyed()) win.webContents.send('app:menu-action', name);
     },
   });
+  const settings = action('Settings…', 'CmdOrCtrl+,', 'settings');
   const template = [
     ...(process.platform === 'darwin' ? [{
       label: app.name,
-      submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }],
+      submenu: [{ role: 'about' }, { type: 'separator' }, settings, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }],
     }] : []),
     {
       label: 'File',
@@ -68,7 +69,7 @@ function installApplicationMenu() {
     },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [action('Command palette…', 'CmdOrCtrl+K', 'command-palette'), { type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
-    { label: 'Help', submenu: [action('Keyboard shortcuts', null, 'help'), action('Settings…', 'CmdOrCtrl+,', 'settings'), { type: 'separator' }, { label: 'AMP22 on GitHub', click: () => shell.openExternal('https://github.com/apulianas/AMP22') }] },
+    { label: 'Help', submenu: [action('Keyboard shortcuts', null, 'help'), ...(process.platform === 'darwin' ? [] : [settings]), { type: 'separator' }, { label: 'AMP22 on GitHub', click: () => shell.openExternal('https://github.com/apulianas/AMP22') }] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

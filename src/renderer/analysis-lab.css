@@ -1,6 +1,6 @@
 #workspace-mode { display: flex; flex: none; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; }
 #workspace-mode button { background: transparent; border-color: transparent; white-space: nowrap; }
-#workspace-mode button[aria-pressed=true] { background: #352453; border-color: #8957c5; }
+#workspace-mode button[aria-pressed=true] { background: #352453; border-color: #8957c5; color: #fff; }
 #viewer[hidden], #analysis-lab[hidden] { display: none; }
 #analysis-lab { flex: 1; min-width: 0; padding: 14px 20px; overflow-y: auto; }
 .lab-toolbar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 8px 10px; }
@@ -101,9 +101,8 @@ body.analysis-mode #sidebar { width: 330px; }
 #analysis-sidebar-note { padding: 8px; margin: 0; border-bottom: 1px solid var(--border); }
 #analysis-sidebar-note[hidden] { display: none; }
 @media (max-width: 1350px) {
-  #topbar { gap: 5px; }
-  #topbar #status { max-width: 130px; }
-  #topbar #sel-week { max-width: 200px; }
+  .topbar-row { gap: 5px; }
+  #btn-library span { display: none; }
   #analysis-lab { padding: 10px 14px; }
   .lab-controls { gap: 6px; }
   .lab-summary { gap: 5px; margin: 4px 0 6px; }

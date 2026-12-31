@@ -165,7 +165,7 @@ async function openGameLibrary() {
       .map(({ game, summary }) => {
       const state = !summary.hasFilm ? 'No film found' : summary.analyzed ? 'Analyzed' :
         summary.suggested ? 'Film suggested' : 'Film saved · not analyzed';
-      return `<div class="library-game"><button type="button" data-library-game="${esc(game.gameId)}">${esc(gameLabel(game, S.sel.team))}</button><span class="muted">${esc(summary.filmNames.join(', ') || state)}</span><strong>${state}</strong></div>`;
+      return `<div class="library-game${summary.hasFilm ? '' : ' no-film'}"><button type="button" data-library-game="${esc(game.gameId)}">${esc(gameLabel(game, S.sel.team))}</button><span class="muted">${esc(summary.filmNames.join(', '))}</span><strong>${state}</strong></div>`;
     }).join('');
   } catch (error) {
     host.textContent = `Could not load game library: ${error.message}`;
@@ -968,7 +968,7 @@ function reviewUnmatchedPlays() {
   selectPlay(first, { autoplay: false });
   $('alignment-tools').open = true;
   $('alignment-tools').scrollIntoView?.({ block: 'nearest' });
-  setStatus(`${unmatched.length} unmatched plays · browse with ◀ clip / clip ▶, then Link clip ↔ play`);
+  setStatus(`${unmatched.length} unmatched plays · browse with Previous clip / Next clip, then Link clip to play`);
 }
 
 /* ---------------- play list ---------------- */
@@ -1658,21 +1658,24 @@ function playerLine(pl) {
 }
 
 function renderAdvancedInfo(p) {
-  const tags = p ? ADV.tags(p) : [];
-  if (p?.gameId?.startsWith('cfb-')) {
-    if (Number.isFinite(p.epa)) tags.push(`EPA: ${p.epa.toFixed(2)}`);
-    if (Number.isFinite(p.wpa)) tags.push(`WPA: ${(100 * p.wpa).toFixed(2)} pp`);
-  }
-  if (p?.personnel?.inferred) tags.push('Personnel inferred from positions');
-  if (p?.participation) tags.push(`${p.participation.source} participation · ${p.participation.status}`);
+  const facts = p ? ADV.details(p) : { offense: [], defense: [] };
+  const sources = [];
+  if (p?.personnel?.inferred) sources.push('Personnel inferred from positions');
+  if (p?.participation) sources.push(`${p.participation.source} participation · ${p.participation.status}`);
   const supplied = Object.keys(p?.chartingSources || {}).filter(key => p.chartingSources[key] === 'NFL Pro / NGS');
-  if (supplied.length) tags.push(`NFL Pro / NGS: ${supplied.map(key => ADV_CHOICES.find(spec => spec.key === key)?.label || key).join(', ')}`);
-  for (const [key, conflict] of Object.entries(p?.chartingConflicts || {})) {
+  if (supplied.length) sources.push(`NFL Pro / NGS: ${supplied.map(key => ADV_CHOICES.find(spec => spec.key === key)?.label || key).join(', ')}`);
+  const warnings = Object.entries(p?.chartingConflicts || {}).map(([key, conflict]) => {
     const label = ADV_CHOICES.find(spec => spec.key === key)?.label || key;
     const display = value => typeof value === 'boolean' ? value ? 'Yes' : 'No' : String(value);
-    tags.push(`Data disagreement: ${label} · ${conflict.source} ${display(conflict.value)} retained; NFL Pro ${display(conflict.nflPro)}`);
-  }
-  $('play-adv').innerHTML = tags.map((t) => `<span class="tag${t.startsWith('Data disagreement:') ? ' warning' : ''}">${esc(t)}</span>`).join('');
+    return `Data disagreement: ${label} · ${conflict.source} ${display(conflict.value)} retained; NFL Pro ${display(conflict.nflPro)}`;
+  });
+  const card = (side, team) => facts[side].length ? `<section><h4>${esc(team ? `${A22.teams.nickname(team)} ${side}` : side === 'offense' ? 'Offense' : 'Defense')}</h4><dl>${facts[side].map(([label, value]) =>
+    `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl></section>` : '';
+  const cards = card('offense', p?.posteam) + card('defense', p?.defteam);
+  $('play-adv').innerHTML = warnings.map(text => `<p class="play-warning">${esc(text)}</p>`).join('') + (cards && `<div class="play-facts">${cards}</div>`);
+  $('play-footnote').hidden = !cards.includes('*');
+  $('play-sources').hidden = !sources.length;
+  $('play-source-list').innerHTML = sources.map(text => `<li>${esc(text)}</li>`).join('');
   const onField = p && p.onField;
   const box = $('on-field');
   box.hidden = !onField;
@@ -1716,9 +1719,14 @@ function renderInfo() {
   const head = $('play-head');
   if (p) {
     const swatch = `<i class="sw ${p.cat === 'other' ? 'penalty' : p.cat}"></i>`;
-    head.innerHTML = `${swatch}<span>${esc(P.clockLabel(p))}</span><span>${esc(P.downDistance(p))}${p.yrdln ? ' at ' + esc(p.yrdln) : ''}</span>` +
-      `<span class="muted">${esc(A22.teams.abbreviation(p.posteam))} ball</span>${boxHtml(p)}` +
-      p.key.concat(p.neg).map((k) => `<span class="badge ${k}">${k}</span>`).join('');
+    const college = p.gameId?.startsWith('cfb-');
+    const added = [
+      college && Number.isFinite(p.epa) && `EPA: ${p.epa.toFixed(2)}`,
+      college && Number.isFinite(p.wpa) && `WPA: ${(100 * p.wpa).toFixed(2)} pp`,
+    ].filter(Boolean);
+    head.innerHTML = `<div class="play-meta">${swatch}<span>${esc(P.clockLabel(p))}</span><span>${esc(P.downDistance(p))}${p.yrdln ? ' at ' + esc(p.yrdln) : ''}</span>` +
+      `<span>${esc(A22.teams.abbreviation(p.posteam))} ball</span>${added.map(text => `<span>${esc(text)}</span>`).join('')}</div>` +
+      `<div class="play-title">${boxHtml(p)}${p.key.concat(p.neg).map((k) => `<span class="badge ${k}">${k}</span>`).join('')}</div>`;
     $('play-desc').textContent = p.desc;
     renderAdvancedInfo(p);
   } else {
@@ -1860,15 +1868,17 @@ function renderPlayActions(play) {
   $('play-bookmark').disabled = disabled;
   $('play-note').disabled = disabled;
   $('play-playlist').disabled = disabled;
-  $('play-playlist-manage').disabled = disabled;
-  $('play-export-playlist').disabled = disabled || !(S.gameData.playlists || []).some(list => list.playIds?.length);
   $('play-bookmark').setAttribute('aria-pressed', String(!!annotation?.bookmarked));
-  $('play-bookmark').textContent = annotation?.bookmarked ? '★ Bookmarked' : '☆ Bookmark';
   $('play-note').textContent = annotation?.note || annotation?.tags?.length ? 'Edit note' : 'Add note';
   const lists = S.gameData.playlists || [];
   const selectedList = lists.find(list => list.playIds?.includes(String(play?.playId)))?.name || '';
-  $('play-playlist').innerHTML = `<option value="">No playlist</option>${lists.map(list =>
-    `<option value="${esc(list.name)}"${list.name === selectedList ? ' selected' : ''}>${esc(list.name)}</option>`).join('')}`;
+  $('play-playlist-label').textContent = selectedList || 'Playlist';
+  const choice = (name, label) =>
+    `<button role="menuitemradio" aria-checked="${name === selectedList}" data-playlist="${esc(name)}">${esc(label)}</button>`;
+  const exportable = lists.filter(list => list.playIds?.length);
+  $('playlist-menu').innerHTML = (lists.length ? `${choice('', 'No playlist')}${lists.map(list => choice(list.name, list.name)).join('')}<hr />` : '') +
+    '<button role="menuitem" data-playlist-new>New playlist…</button>' +
+    exportable.map(list => `<button role="menuitem" data-playlist-export="${esc(list.name)}">Export “${esc(list.name)}”…</button>`).join('');
 }
 
 async function savePlayAnnotation(playId, patch) {
@@ -2950,7 +2960,7 @@ function play() {
     const pb = b.play();
     if (pb && pb.catch) pb.catch(() => {});
   }
-  $('btn-play').textContent = '❚❚';
+  renderPlayButton();
   if (playbackFrame == null) playbackFrame = requestAnimationFrame(tick);
 }
 
@@ -2961,7 +2971,7 @@ function pause() {
   playbackFrame = null;
   a.pause();
   b.pause();
-  $('btn-play').textContent = '▶';
+  renderPlayButton();
   if (S.range && a.src) {
     // Re-align B exactly on the frame A stopped on.
     const rel = snapRel(Math.max(0, Math.min(S.range.len, a.currentTime - S.range.aStart)));
@@ -3046,6 +3056,11 @@ function updateTimeUI(rel) {
   $('time-label').textContent = `${fmtTime(rel)} / ${fmtTime(len)}`;
   $('frame-label').textContent = `frame ${Math.round(rel * S.fps)}`;
   if (!S.scrubbing) $('scrub').value = len ? Math.round((rel / len) * 1000) : 0;
+}
+
+function renderPlayButton() {
+  $('btn-play').classList.toggle('playing', S.playing);
+  $('btn-play').setAttribute('aria-label', S.playing ? 'Pause' : 'Play');
 }
 
 function updateSpeedLabel() {
@@ -3238,11 +3253,15 @@ async function closeUpdate() {
 function toggleOverlay(id, show) {
   if (S.exporting) return;
   highlightEditor?.pause();
+  document.querySelectorAll('.menu:popover-open').forEach((menu) => menu.hidePopover());
   const el = $(id);
   const want = show == null ? el.hidden : show;
   document.querySelectorAll('.overlay').forEach((o) => { o.hidden = true; });
   el.hidden = !want;
-  if (want && id === 'settings') renderSettings();
+  if (want && id === 'settings') {
+    renderSettings();
+    $('settings-nav').querySelector('[aria-selected="true"]').focus();
+  }
 }
 
 /** Adds the current keyboard shortcut(s) to the tooltip of every control bound to an action. */
@@ -3324,6 +3343,18 @@ function updateCutDetectionField() {
   $('set-cut-hint').textContent = preset === 'auto'
     ? 'Tries several sensitivities and keeps the one that best matches the game’s play-by-play.'
     : 'Uses one fixed sensitivity for every film. Lower values find subtler camera cuts.';
+}
+
+function showSettingsPane(tab) {
+  if (capture) { capture = null; renderShortcutTable(); }
+  for (const other of $('settings-nav').children) {
+    const selected = other === tab;
+    other.setAttribute('aria-selected', String(selected));
+    other.tabIndex = selected ? 0 : -1;
+    $(other.getAttribute('aria-controls')).hidden = !selected;
+  }
+  $('settings-title').textContent = tab.textContent;
+  $('settings-panes').scrollTop = 0;
 }
 
 function renderSettings() {
@@ -3445,6 +3476,8 @@ function handleKeydown(e) {
     renderShortcutTable();
     return;
   }
+  // An open menu handles its own keys, so arrows and Space do not also move through plays.
+  if (e.target?.closest?.('.menu')) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openCommandPalette();
@@ -3508,7 +3541,33 @@ window.addEventListener('keydown', handleKeydown, true);
 
 /* ---------------- wiring ---------------- */
 
+function exportPlaylist(name) {
+  const list = (S.gameData.playlists || []).find(item => item.name === name);
+  if (!list) return;
+  S.selected = new Set(S.plays.flatMap((play, index) => list.playIds.includes(String(play.playId)) && S.mapping[index] != null ? [index] : []));
+  S.multiSelect = true;
+  updateSelection();
+  if (!S.selected.size) setStatus('No plays in that playlist have linked film in this game.', false);
+  else openShare();
+}
+
+function wireMenu(menu) {
+  const items = () => [...menu.querySelectorAll('[role^=menuitem]:not(:disabled)')];
+  menu.addEventListener('toggle', (event) => { if (event.newState === 'open') items()[0]?.focus(); });
+  // Close before the item acts, so a dialog it opens keeps the focus.
+  menu.addEventListener('click', (event) => { if (event.target.closest('[role^=menuitem]')) menu.hidePopover(); }, true);
+  menu.addEventListener('keydown', (event) => {
+    const list = items();
+    const current = list.indexOf(document.activeElement);
+    const next = { ArrowDown: current + 1, ArrowUp: current - 1, Home: 0, End: -1 }[event.key];
+    if (next == null || !list.length) return;
+    event.preventDefault();
+    list.at(next % list.length).focus();
+  });
+}
+
 function wire() {
+  document.querySelectorAll('.menu').forEach(wireMenu);
   window.addEventListener('resize', () => highlightEditor?.refresh());
   window.api.onMenuAction((action) => {
     if (action === 'open-film') $('btn-film').click();
@@ -3731,7 +3790,12 @@ function wire() {
   });
   $('btn-cancel').addEventListener('click', () => S.progressFile && window.api.cancelAnalysis(S.progressFile));
   $('btn-refresh').addEventListener('click', async () => { if (await loadSchedule(true)) await loadGame(true); });
-  $('btn-settings').addEventListener('click', () => { draft = null; toggleOverlay('settings', true); });
+  $('btn-settings').addEventListener('click', () => {
+    // The menu shortcut also lands here; keep unsaved edits when Settings is already open.
+    if (!$('settings').hidden) return;
+    draft = null;
+    toggleOverlay('settings', true);
+  });
   $('btn-help').addEventListener('click', () => toggleOverlay('help'));
   $('btn-command').addEventListener('click', openCommandPalette);
   $('btn-library').addEventListener('click', openGameLibrary);
@@ -3763,12 +3827,18 @@ function wire() {
     } else runCommand(item.dataset.commandValue);
   });
   $('settings-nav').addEventListener('click', (event) => {
-    const button = event.target.closest('[data-settings-target]');
-    if (!button) return;
-    const target = $(button.dataset.settingsTarget);
-    const parentDetails = target.closest('details');
-    if (parentDetails) parentDetails.open = true;
-    target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const tab = event.target.closest('[role=tab]');
+    if (tab) showSettingsPane(tab);
+  });
+  $('settings-nav').addEventListener('keydown', (event) => {
+    const tabs = [...$('settings-nav').children];
+    const current = tabs.indexOf(event.target);
+    const next = { ArrowDown: current + 1, ArrowUp: current - 1, Home: 0, End: -1 }[event.key];
+    if (next == null || current < 0) return;
+    event.preventDefault();
+    const tab = tabs.at(next % tabs.length);
+    showSettingsPane(tab);
+    tab.focus();
   });
   $('first-run-dismiss').addEventListener('click', () => {
     try { localStorage.setItem('amp22.onboarding.dismissed', 'true'); }
@@ -3801,30 +3871,32 @@ function wire() {
       $('play-note-status').textContent = `Note could not be saved: ${error.message}`;
     } finally { $('play-note-save').disabled = false; }
   });
-  $('play-playlist').addEventListener('change', (event) => setPlayPlaylist(event.target.value).catch(error => setStatus(`Playlist could not be saved: ${error.message}`, true)));
-  $('play-playlist-manage').addEventListener('click', async () => {
-    const name = prompt('Name this playlist:');
-    if (!name?.trim()) return;
-    const normalized = name.trim().slice(0, 60);
-    if ((S.gameData.playlists || []).some(list => list.name.toLowerCase() === normalized.toLowerCase())) {
-      setStatus('A playlist with that name already exists.', true);
+  $('playlist-menu').addEventListener('click', (event) => {
+    const item = event.target.closest('button');
+    if (!item) return;
+    if (item.dataset.playlist != null) {
+      setPlayPlaylist(item.dataset.playlist).catch(error => setStatus(`Playlist could not be saved: ${error.message}`, true));
+    } else if (item.dataset.playlistExport != null) exportPlaylist(item.dataset.playlistExport);
+    else {
+      $('playlist-name').value = $('playlist-error').textContent = '';
+      toggleOverlay('playlist-dialog', true);
+      $('playlist-name').focus();
+    }
+  });
+  $('playlist-cancel').addEventListener('click', () => toggleOverlay('playlist-dialog', false));
+  $('playlist-dialog').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = $('playlist-name').value.trim();
+    if (!name) return;
+    if ((S.gameData.playlists || []).some(list => list.name.toLowerCase() === name.toLowerCase())) {
+      $('playlist-error').textContent = 'A playlist with that name already exists.';
       return;
     }
-    await saveGame({ playlists: [...(S.gameData.playlists || []), { name: normalized, playIds: [] }] });
-    renderPlayActions();
-    $('play-playlist').value = normalized;
-    await setPlayPlaylist(normalized);
-  });
-  $('play-export-playlist').addEventListener('click', () => {
-    const lists = S.gameData.playlists || [];
-    const name = prompt(`Export which playlist?\n${lists.map(list => list.name).join('\n')}`);
-    const list = lists.find(item => item.name === name);
-    if (!list) return;
-    S.selected = new Set(S.plays.flatMap((play, index) => list.playIds.includes(String(play.playId)) && S.mapping[index] != null ? [index] : []));
-    S.multiSelect = true;
-    updateSelection();
-    if (!S.selected.size) setStatus('No plays in that playlist have linked film in this game.', false);
-    else openShare();
+    try {
+      await saveGame({ playlists: [...(S.gameData.playlists || []), { name, playIds: [] }] });
+      await setPlayPlaylist(name);
+      toggleOverlay('playlist-dialog', false);
+    } catch (error) { $('playlist-error').textContent = `Playlist could not be saved: ${error.message}`; }
   });
   $('play-list').addEventListener('keydown', (event) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '].includes(event.key)) return;
@@ -4113,6 +4185,7 @@ function wire() {
     $('share-progress').value = p.fraction;
     $('share-status').textContent = `${p.message} · ${Math.round(p.fraction * 100)}%`;
   });
+  $('help-close').addEventListener('click', () => toggleOverlay('help', false));
   $('help').addEventListener('click', (e) => { if (e.target.id === 'help') toggleOverlay('help', false); });
 
   $('btn-reset-fixes').addEventListener('click', async () => {
@@ -4324,8 +4397,10 @@ function wire() {
   });
   $('set-save').addEventListener('click', async () => {
     for (const id of ['set-export-trim', 'set-overlay-seconds']) {
-      if (!$(id).reportValidity()) {
+      if (!$(id).checkValidity()) {
+        showSettingsPane($('settings-tab-export'));
         $(id).focus();
+        $(id).reportValidity();
         return;
       }
     }
@@ -4388,8 +4463,12 @@ async function refreshParticipation(automatic = false) {
   } catch (error) { setStatus(`Workspace preference could not be loaded: ${error.message}`, true); }
   const init = await window.api.init();
   $('app-version').textContent = `AMP22 ${init.version}`;
+  document.querySelectorAll('[data-keys]').forEach((el) => {
+    el.textContent = init.platform === 'darwin' ? `⌘${el.dataset.keys.replace('Shift+', '⇧')}` : `Ctrl+${el.dataset.keys}`;
+  });
+  $('btn-command').title = `Search games and actions (${init.platform === 'darwin' ? '⌘K' : 'Ctrl+K'})`;
   $('share-reveal').textContent = init.platform === 'darwin' ? 'Show in Finder' : init.platform === 'win32' ? 'Show in File Explorer' : 'Show in folder';
-  if (init.platform === 'darwin') $('hardware-test-reason').textContent = 'Useful after a macOS update, or if other apps were busy during the test.';
+  if (init.platform === 'darwin') $('hardware-test-reason').textContent = 'Test again after a macOS update, or if other apps were busy during the test.';
   applySettings(init.settings);
   window.api.onParticipationChanged(() => refreshParticipation(true));
   window.api.onHardwareTest(renderHardwareTest);
