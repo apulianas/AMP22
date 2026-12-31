@@ -167,6 +167,7 @@ main { display: flex; flex: 1; min-height: 0; }
 .adv-choices label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; min-width: 0; }
 .adv-choices select { width: 100%; min-width: 0; }
 .adv-choices .player-choice { grid-column: 1 / -1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ball-choice-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 6px; }
 .player-filter-tags { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 0; margin: 0; }
 .player-filter-tags:empty { display: none; }
 .player-filter-tag { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 1px 3px 1px 7px; background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; font-size: 11px; }

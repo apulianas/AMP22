@@ -7,7 +7,7 @@
 
   const CHOICES = ['down', 'player', 'offPersonnel', 'defPackage', 'qbLocation', 'formation',
     'backfield', 'box', 'rushers', 'blitzers', 'motion', 'playAction', 'rpo', 'screen', 'noHuddle', 'coverage', 'manZone',
-    'blitz', 'pressure', 'boxCategory', 'defPersonnelGroup', 'redZone', 'epaDirection', 'wpaDirection'];
+    'blitz', 'pressure', 'boxCategory', 'defPersonnelGroup', 'redZone', 'epaDirection', 'wpaDirection', 'ballPlayer'];
   const RANGES = ['airMin', 'airMax', 'yardsMin', 'yardsMax', 'distMin', 'distMax'];
   const RESULTS = ['', 'key', 'negative', 'sack', 'incomplete', 'turnover', 'score', 'big', 'firstdown', 'penalty'];
 
@@ -41,13 +41,18 @@
       if (key === 'player') {
         if (!Array.isArray(option) || option.some(id => typeof id !== 'string' || !id)) throw new Error('Invalid preset players.');
         if (option.length) filter.choices.player = [...new Set(option)];
+      } else if (key === 'ballPlayer') {
+        if (typeof option !== 'string' || option.length > 200 || !/^(?:touch|carry|catch|target):./.test(option)) throw new Error('Invalid preset ball carrier or receiver.');
+        filter.choices.ballPlayer = option;
       } else {
         if (typeof option !== 'string' || option.length > 100) throw new Error('Invalid preset choice.');
         filter.choices[key] = option;
       }
     }
-    const players = filter.choices.player || [];
-    if (players.length && (typeof value.playerTeam !== 'string' || !/^[A-Z]{2,3}$/.test(value.playerTeam))) {
+    const players = [...(filter.choices.player || [])];
+    const ballPlayer = filter.choices.ballPlayer?.replace(/^[a-z]+:/, '');
+    if (ballPlayer && !players.includes(ballPlayer)) players.push(ballPlayer);
+    if (players.length && (typeof value.playerTeam !== 'string' || !/^(?:[A-Z]{2,3}|cfb-.{1,60})$/.test(value.playerTeam))) {
       throw new Error('Player presets require an analyzed team.');
     }
     return {
@@ -69,7 +74,10 @@
     const filter = saved.filter;
     if (filter.offense && !(filter.offense === 'analyzed' ? team : opponent)) throw new Error('Load a game before applying a team filter.');
     filter.offense = filter.offense === 'analyzed' ? team : filter.offense === 'opponent' ? opponent : '';
-    if (withoutPlayers) delete filter.choices.player;
+    if (withoutPlayers) {
+      delete filter.choices.player;
+      delete filter.choices.ballPlayer;
+    }
     return filter;
   }
 

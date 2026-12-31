@@ -65,3 +65,17 @@ test('saved presets reject malformed data and duplicate names without sharing mu
   first.filterPresets.push(good);
   assert.deepEqual(mergeSettings({}).filterPresets, []);
 });
+
+test('ball carrier/receiver presets are tied to the team like on-field players', () => {
+  const filter = { ...presets.emptyFilter(), choices: { ballPlayer: 'catch:00-4', down: '3' } };
+  const saved = presets.capture('Catches', filter, 'BAL', 'JAX', { '00-4': 'Zay Flowers' });
+  assert.equal(saved.playerTeam, 'BAL');
+  assert.deepEqual(saved.playerNames, { '00-4': 'Zay Flowers' });
+  assert.deepEqual(mergeSettings(JSON.parse(JSON.stringify({ filterPresets: [saved] }))).filterPresets, [saved]);
+  assert.deepEqual(presets.restore(saved, 'BAL', 'CIN'), filter);
+  assert.throws(() => presets.restore(saved, 'KC', 'DEN'), /tied to BAL/);
+  assert.deepEqual(presets.restore(saved, 'KC', 'DEN', true).choices, { down: '3' });
+  const college = presets.capture('College', { ...filter, choices: { ballPlayer: 'carry:name:cfb-333:A. Back' } }, 'cfb-333', 'cfb-2');
+  assert.equal(college.playerTeam, 'cfb-333');
+  assert.throws(() => presets.capture('Bad', { ...filter, choices: { ballPlayer: 'tackle:00-4' } }, 'BAL', 'JAX'), /Invalid preset/);
+});

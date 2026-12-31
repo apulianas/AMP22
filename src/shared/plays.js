@@ -311,6 +311,92 @@
     return role && (ids[role] || names[role]) ? { id: ids[role] || '', name: names[role] || '', role } : null;
   }
 
+  // First names treated as one person when the team, last name and games allow it. Keep each name in one group.
+  const NICKNAMES = [
+    'alexander alex', 'andrew andy drew', 'anthony tony', 'benjamin ben', 'bradley brad', 'cameron cam', 'charles charlie chuck',
+    'christopher chris', 'daniel dan danny', 'david dave', 'donald don donnie', 'douglas doug', 'edward ed eddie',
+    'frederick fred freddie', 'gabriel gabe', 'gregory greg', 'jacob jake', 'james jim jimmy', 'jeffrey jeffery jeff',
+    'jonathan jon', 'joseph joe joey', 'joshua josh', 'kenneth ken kenny', 'lawrence larry', 'leonard leo', 'matthew matt',
+    'michael mike mikey', 'mitchell mitch', 'nathan nathaniel nate', 'nicholas nick nicky nicolas', 'patrick pat', 'peter pete',
+    'philip phillip phil', 'raymond ray', 'richard rich rick ricky', 'robert rob bob bobby robbie', 'ronald ron ronnie',
+    'samuel sam sammy', 'stephen steven steve', 'theodore theo teddy ted', 'thomas tom tommy', 'timothy tim', 'vincent vince vinny',
+    'walter walt', 'william will bill billy willie', 'zachary zach zack zachariah',
+  ];
+  const FULL_FIRST_NAME = new Map(NICKNAMES.flatMap(group => {
+    const names = group.split(' ');
+    return names.map(name => [name, names[0]]);
+  }));
+
+  /** Spelling without case, accents, punctuation or spacing differences. */
+  function plainName(name) {
+    return name.normalize('NFD').replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/[\s-]+/g, ' ').trim().toLowerCase();
+  }
+
+  /** Plain name with nicknames expanded and any generational suffix removed. */
+  function commonName(name) {
+    const words = plainName(name).split(' ');
+    if (words.length > 2 && /^(?:jr|sr|ii|iii|iv|v)$/.test(words[words.length - 1])) words.pop();
+    if (words.length > 1) words[0] = FULL_FIRST_NAME.get(words[0]) || words[0];
+    return words.join(' ');
+  }
+
+  /**
+   * Finds ID-less names that must not be merged: two different spellings of one common name credited
+   * to the same team in the same game are treated as different people. Returns { distinct, names },
+   * where names holds the fullest spelling seen for each player ID.
+   */
+  function ballNameIndex(plays) {
+    const games = new Map();
+    const index = { distinct: new Set(), names: new Map() };
+    const credited = plays.flatMap(p => p.playType === 'no_play' ? [] : ['rusher', 'receiver']
+      .filter(role => p.names?.[role] && !p.playerIds?.[role]).map(role => [p, p.names[role]]));
+    for (const [p, name] of credited) {
+      const common = `${p.posteam}:${commonName(name)}`;
+      const key = `${p.gameId}:${common}`;
+      if (games.has(key) && games.get(key) !== plainName(name)) index.distinct.add(common);
+      else games.set(key, plainName(name));
+    }
+    for (const [p, name] of credited) {
+      const id = ballNameId(p.posteam, name, index);
+      const current = index.names.get(id);
+      if (!current || name.length > current.length || (name.length === current.length && name < current)) index.names.set(id, name);
+    }
+    return index;
+  }
+
+  function ballNameId(team, name, index) {
+    const common = commonName(name);
+    return `name:${team}:${index?.distinct.has(`${team}:${common}`) ? plainName(name) : common}`;
+  }
+
+  const BALL_ROLES = [['touch', 'Touches'], ['carry', 'Carries'], ['catch', 'Catches'], ['target', 'Targets']];
+
+  /**
+   * Offensive players credited with the ball on a play: [{ id, name, roles }]. Carries follow the
+   * credited rusher (scrambles, kneels and two-point tries included), catches need a completion, and
+   * targets also cover incompletions and interceptions. Nullified plays credit nobody. Sources
+   * without player IDs (college) fall back to a team-scoped common name; pass a ballNameIndex of the
+   * plays in scope to keep same-game namesakes apart.
+   */
+  function ballPlayers(p, index) {
+    const names = p.names || {};
+    const ids = p.playerIds || {};
+    const flags = p.flags || {};
+    if (p.playType === 'no_play' || flags.sack) return [];
+    const players = new Map();
+    const credit = (role, roles) => {
+      if (!ids[role] && !names[role]) return;
+      const id = ids[role] || ballNameId(p.posteam, names[role], index);
+      const player = players.get(id) || { id, name: index?.names.get(id) || names[role] || id, roles: [] };
+      player.roles = [...new Set([...player.roles, ...roles])];
+      players.set(id, player);
+    };
+    credit('rusher', ['touch', 'carry']);
+    const caught = flags.complete_pass || (flags.two_point_attempt && p.twoPointResult === 'success');
+    credit('receiver', caught ? ['touch', 'catch', 'target'] : ['target']);
+    return [...players.values()];
+  }
+
   /** Normalized, filtered list of real plays for a game, in order. */
   function gamePlays(rows) {
     return rows.map((r) => (r.flags ? r : normalizePlay(r))).filter(isRealPlay);
@@ -318,6 +404,6 @@
 
   return {
     PBP_COLUMNS, DEFAULT_KEY_PLAYS, normalizePlay, isRealPlay, category, filmWeight, keyReasons, negativeReasons,
-    boxScore, overlaySummary, driveLabel, downDistance, clockLabel, primaryPlayer, gamePlays,
+    boxScore, overlaySummary, driveLabel, downDistance, clockLabel, primaryPlayer, BALL_ROLES, ballNameIndex, ballPlayers, gamePlays,
   };
 });

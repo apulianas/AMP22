@@ -142,3 +142,37 @@ test('drive fields prefer fixed_drive', () => {
   assert.equal(p.driveResult, 'Punt');
   assert.equal(p.drivePlays, 6);
 });
+
+test('ballPlayers credits carries, catches and targets but not mentions, sacks or nullified plays', () => {
+  const roles = (row) => P.ballPlayers(P.normalizePlay({ posteam: 'BAL', ...row })).map(p => [p.id, p.roles.join(' ')]);
+  const rush = { play_type: 'run', rusher_player_name: 'D.Henry', rusher_player_id: '00-22' };
+  const pass = { play_type: 'pass', pass: 1, passer_player_name: 'L.Jackson', receiver_player_name: 'Z.Flowers', receiver_player_id: '00-4' };
+  assert.deepEqual(roles(rush), [['00-22', 'touch carry']]);
+  assert.deepEqual(roles({ ...pass, complete_pass: 1 }), [['00-4', 'touch catch target']]);
+  assert.deepEqual(roles({ ...pass, incomplete_pass: 1 }), [['00-4', 'target']]);
+  assert.deepEqual(roles({ ...pass, interception: 1 }), [['00-4', 'target']]);
+  assert.deepEqual(roles({ ...pass, two_point_attempt: 1, two_point_conv_result: 'success' }), [['00-4', 'touch catch target']]);
+  assert.deepEqual(roles({ ...rush, play_type: 'no_play' }), []);
+  assert.deepEqual(roles({ ...rush, play_type: 'pass', sack: 1 }), []);
+  assert.deepEqual(roles({ play_type: 'run', penalty_player_name: 'D.Henry' }), []);
+  assert.deepEqual(roles({ ...rush, rusher_player_id: '' }), [['name:BAL:dhenry', 'touch carry']], 'college feeds have no player IDs');
+});
+
+test('college spellings of one player merge, but same-game namesakes, other teams and real IDs do not', () => {
+  const run = (name, game = 'g1', extra = {}) => P.normalizePlay({ game_id: game, posteam: 'cfb-1', play_type: 'run', rusher_player_name: name, ...extra });
+  const ids = (list) => { const index = P.ballNameIndex(list); return list.map(p => P.ballPlayers(p, index)[0].id); };
+  const count = (list) => new Set(ids(list)).size;
+  for (const [a, b] of [['Nate Bailey', 'Nathan Bailey'], ['Tom Arth', 'Thomas Arth'], ['AJ Hairston', 'A.J. Hairston Jr'],
+    ["De'Ontae Clark", 'De\u2019Ontae Clark'], ['Daedae Allen', 'DaeDae Allen']]) {
+    assert.equal(count([run(a), run(b, 'g2')]), 1, `${a} / ${b}`);
+  }
+  for (const [a, b] of [['Carver Cheeks', 'Cash Cheeks'], ['Karle Lacey Jr.', 'KJ Lacey'], ['Chris Hill', 'Christian Hill'], ['Nate Bailey', 'Nate Baley']]) {
+    assert.equal(count([run(a), run(b, 'g2')]), 2, `${a} / ${b}`);
+  }
+  assert.equal(count([run('Will Smith'), run('William Smith')]), 2, 'both spellings in one game mean two players');
+  assert.equal(count([run('Will Smith'), run('William Smith'), run('Will Smith', 'g2')]), 2, 'and they stay apart in every game');
+  assert.equal(count([run('Nate Bailey'), run('Nathan Bailey', 'g2', { posteam: 'cfb-2' })]), 2);
+  assert.deepEqual(ids([run('N.Bailey', 'g1', { rusher_player_id: '00-1' }), run('N.Bailey', 'g1', { rusher_player_id: '00-2' })]), ['00-1', '00-2']);
+  const list = [run('Nate Bailey'), run('Nathan Bailey', 'g2')];
+  assert.equal(P.ballPlayers(list[0], P.ballNameIndex(list))[0].name, 'Nathan Bailey', 'the fullest spelling is shown');
+});

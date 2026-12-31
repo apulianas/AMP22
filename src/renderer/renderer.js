@@ -49,6 +49,7 @@ const S = {
   playing: false,
   speedIdx: 0,
   filter: PRESETS.emptyFilter(),
+  ballRole: 'touch', // involvement used until a ball carrier/receiver is chosen
   appliedPreset: null,
   pendingPreset: null,
   savingPreset: false,
@@ -668,7 +669,13 @@ async function saveGame(patch) {
   if (S.sel.gameId === gameId && S.sel.team === team) S.gameData = data;
 }
 
+/** Name indexes built by derivePlays, so college spellings resolve the same way across every play in scope. */
+const ballNames = new WeakMap();
+const ballPlayers = (p) => P.ballPlayers(p, ballNames.get(p));
+
 function derivePlays(list = S.plays) {
+  const index = P.ballNameIndex(list);
+  for (const p of list) ballNames.set(p, index);
   for (const p of list) {
     p.cat = P.category(p);
     p.filmWeight = P.filmWeight(p);
@@ -1079,6 +1086,7 @@ async function saveFilterPreset(remove = false) {
     } else {
       if (!S.game || !S.plays.length) throw new Error('Load a game with play-by-play first.');
       const names = Object.fromEntries(choiceOptions(ADV_CHOICES.find(spec => spec.key === 'player')).map(([id, , name]) => [id, name]));
+      for (const [, , name, { id }] of ballPlayerOptions(filterSource(), 'touch')) names[id] ??= name;
       const preset = PRESETS.capture($('filter-preset-name').value, S.filter, S.sel.team, filterOpponent(),
         { ...S.appliedPreset?.playerNames, ...names });
       if (presets.some(p => p.name.toLowerCase() === preset.name.toLowerCase())) throw new Error('That preset name already exists. Choose a new name.');
@@ -1142,6 +1150,7 @@ const ADV_CHOICES = [
   { key: 'epaDirection', group: 'situation', label: 'Expected points', get: (p) => metricDirection(p, 'epa'), options: DIRECTIONS, title: 'Change in expected points (EPA) for the offense on runs and passes' },
   { key: 'wpaDirection', group: 'situation', label: 'Win probability', get: (p) => metricDirection(p, 'wpa'), options: DIRECTIONS, title: 'Change in win probability (WPA) for the offense on runs and passes' },
   { key: 'player', group: 'players', label: 'On-field player', get: (p) => [...(p.onField?.offense || []), ...(p.onField?.defense || [])].map(ADV.playerKey).filter(Boolean), options: 'players' },
+  { key: 'ballPlayer', group: 'players', label: 'Ball carrier / receiver', get: (p) => ballPlayers(p).flatMap(player => player.roles.map(role => `${role}:${player.id}`)), options: 'ball' },
   { key: 'offPersonnel', group: 'presnap', label: 'Off. personnel', get: (p) => ADV.formatOffensePackage(p.personnel?.offense, p), options: 'values', title: 'RB count then TE count; extra OL count as TEs, with total OL in parentheses. Direct snaps to backs/WRs append Wildcat; TE snaps or FTN QB sneaks append Tush push.' },
   { key: 'defPackage', group: 'defense', label: 'Def. package', get: (p) => p.personnel?.defense, options: 'values', order: ADV.DEFENSE_ORDER, title: 'Jumbo: 4+ DL, 2+ OLB and at most 4 DBs. Jumbo nickel: 3 DL, 1 OLB, 2 ILB/MLB and 5 DBs. 32 dime: 3 DL/OLB combined, 2 ILB/MLB and 6 DBs. Complete listed-position estimates. Otherwise 4 DBs: front (DL-LB); 5: Nickel; 6: Dime; 7+: Quarter; 3 or fewer: Goal line' },
   { key: 'qbLocation', group: 'presnap', label: 'QB alignment', get: (p) => p.charting?.qbLocation, options: 'values' },
@@ -1177,7 +1186,29 @@ function choiceMatches(option, v) {
   return String(v) === option;
 }
 
+/** A ball-player choice is stored as "role:player", so role and player always match on the same play. */
+function ballSelection() {
+  const value = S.filter.choices.ballPlayer;
+  if (!value) return { role: S.ballRole, id: '' };
+  const at = value.indexOf(':');
+  return { role: value.slice(0, at), id: value.slice(at + 1) };
+}
+
+function ballPlayerOptions(sourcePlays, role) {
+  const players = new Map();
+  const fullNames = new Map();
+  for (const p of sourcePlays) {
+    for (const player of p.onField?.offense || []) if (player.id && player.name) fullNames.set(player.id, player.name);
+    for (const player of ballPlayers(p)) players.set(player.id, { name: player.name, team: p.posteam || '' });
+  }
+  return [...players].map(([id, player]) => {
+    const name = fullNames.get(id) || player.name;
+    return [`${role}:${id}`, name, name, { ...player, id }];
+  }).sort((a, b) => a[1].localeCompare(b[1]));
+}
+
 function choiceOptions(spec, sourcePlays = filterSource()) {
+  if (spec.options === 'ball') return ballPlayerOptions(sourcePlays, ballSelection().role);
   if (spec.options === 'players') {
     const players = new Map();
     for (const p of sourcePlays) {
@@ -1265,6 +1296,50 @@ function renderPlayerFilter() {
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
+function ballPlayerName(id, options = ballPlayerOptions(filterSource(), 'touch')) {
+  return options.find(option => option[3].id === id)?.[2] || S.appliedPreset?.playerNames?.[id] || id.replace(/^name:[^:]*:/, '');
+}
+
+function renderBallFilter() {
+  const el = $('ball-choice');
+  if (!el) return;
+  const { role, id: selected } = ballSelection();
+  const options = ballPlayerOptions(filterSource(), role);
+  const counts = new Map();
+  for (const play of filterSource()) {
+    if (S.mode === 'analysis' && analysisSelectionMatches && !analysisSelectionMatches(play)) continue;
+    if (!passesFilter(play, 'ballPlayer')) continue;
+    for (const player of ballPlayers(play)) {
+      for (const r of player.roles) counts.set(`${r}:${player.id}`, (counts.get(`${r}:${player.id}`) || 0) + 1);
+    }
+  }
+  const count = value => counts.get(value) || 0;
+  if (selected && !options.some(option => option[3].id === selected)) {
+    const name = ballPlayerName(selected, options);
+    options.push([`${role}:${selected}`, name, name, { id: selected, team: '' }]);
+  }
+  const groups = new Map();
+  for (const option of options) {
+    if (!count(option[0]) && option[3].id !== selected) continue;
+    const { team } = option[3];
+    if (!groups.has(team)) groups.set(team, []);
+    groups.get(team).push(option);
+  }
+  const analyzed = S.sel.team || S.settings.defaultTeam;
+  const teamRank = team => team === analyzed ? 0 : team ? 1 : 2;
+  const groupHtml = [...groups].sort(([a], [b]) => teamRank(a) - teamRank(b) || a.localeCompare(b))
+    .map(([team, list]) => `<optgroup label="${esc(team ? A22.teams.teamName(team) : 'Unknown team')}">` +
+      list.sort((a, b) => count(b[0]) - count(a[0]) || a[1].localeCompare(b[1]))
+        .map(([value, label, , player]) => `<option value="${esc(value)}"${player.id === selected ? ' selected' : ''}>${esc(label)} (${count(value)} ${count(value) === 1 ? 'play' : 'plays'})</option>`).join('') +
+      '</optgroup>').join('');
+  const html = `<div class="ball-choice-row"><label for="ball-player">Ball carrier / receiver<select id="ball-player" data-choice="ballPlayer" aria-describedby="ball-player-help">` +
+    `<option value="">${groups.size ? 'Any player' : 'No players match these filters'}</option>${groupHtml}</select></label>` +
+    `<label for="ball-role">Involvement<select id="ball-role" data-choice="ballRole" aria-describedby="ball-player-help">` +
+    P.BALL_ROLES.map(([value, label]) => `<option value="${value}"${value === role ? ' selected' : ''}>${label}${selected ? ` (${count(`${value}:${selected}`)})` : ''}</option>`).join('') +
+    `</select></label></div><small id="ball-player-help" class="muted">Matches this player’s own plays, not every snap on the field. Touches are carries and catches; targets include incompletions.</small>`;
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
 /** Preset selections stay explicit even when the game cannot satisfy them. */
 function renderAdvancedFilters() {
   const groups = { situation: [], presnap: [], passing: [], defense: [], players: [] };
@@ -1282,6 +1357,12 @@ function renderAdvancedFilters() {
       groups[group].push('<div id="player-choice" class="player-choice"></div>');
       continue;
     }
+    if (spec.options === 'ball') {
+      // Kept for any credited player, even with no plays in the chosen role.
+      if (cur && (preserve || opts.some(([v]) => v === cur))) choices[spec.key] = cur;
+      groups[group].unshift('<div id="ball-choice" class="player-choice"></div>');
+      continue;
+    }
     if (cur && (preserve || opts.some(([v]) => v === cur))) choices[spec.key] = cur;
     if (preserve && cur && !opts.some(([v]) => v === cur)) {
       opts.push([cur, `${cur} (${S.mode === 'analysis' ? 'not in scope' : 'unavailable this game'})`]);
@@ -1294,6 +1375,7 @@ function renderAdvancedFilters() {
       $(`adv-${key}`).innerHTML = html.join('');
       if (key !== 'situation') $(`filter-${key}`).hidden = !html.length;
   }
+  renderBallFilter();
   renderPlayerFilter();
   renderFilterCounts();
   $('adv-note').hidden = S.league === 'college' || !source.length || source.some((p) => p.personnel || p.charting);
@@ -1311,11 +1393,18 @@ function setAdvancedChoice(key, value) {
     S.filter.choices.player = [...new Set([...(S.filter.choices.player || []), value])];
     renderAdvancedFilters();
     $('on-field-player').focus();
+  } else if (key === 'ballRole') {
+    const { id } = ballSelection();
+    S.ballRole = value;
+    if (id) S.filter.choices.ballPlayer = `${value}:${id}`;
   } else {
+    if (key === 'ballPlayer' && value) S.ballRole = value.slice(0, value.indexOf(':'));
     S.filter.choices[key] = value;
   }
   updateAdvancedIndicator();
   renderList();
+  if (key === 'ballPlayer') $('ball-player').focus();
+  if (key === 'ballRole') $('ball-role').focus();
 }
 
 function removePlayerFilter(id) {
@@ -1326,6 +1415,7 @@ function removePlayerFilter(id) {
 }
 
 function clearAllFilters() {
+  S.ballRole = 'touch';
   S.filter = PRESETS.emptyFilter();
   S.appliedPreset = null;
   S.pendingPreset = null;
@@ -1385,7 +1475,7 @@ function renderFilterCounts() {
   const source = filterSource();
   const selects = [
     [$('sel-offense'), 'offense'], [$('sel-qtr'), 'qtr'], [$('sel-result'), 'result'], [$('adv-result-filter'), 'result'],
-    ...Array.from(document.querySelectorAll('#adv-choices select:not([data-choice="player"]):not([data-result-filter])'),
+    ...Array.from(document.querySelectorAll('#adv-choices select:not([data-choice="player"]):not([data-choice="ballPlayer"]):not([data-choice="ballRole"]):not([data-result-filter])'),
       select => [select, select.dataset.choice]),
   ];
   for (const [select, key] of selects) {
@@ -1438,6 +1528,11 @@ function renderActiveFilterChips() {
 
 function advancedChoiceLabel(key, value) {
   const spec = ADV_CHOICES.find(choice => choice.key === key);
+  if (key === 'ballPlayer') {
+    const at = value.indexOf(':');
+    const role = P.BALL_ROLES.find(([id]) => id === value.slice(0, at))?.[1];
+    return `${role}: ${ballPlayerName(value.slice(at + 1))}`;
+  }
   if (Array.isArray(value)) return `${spec?.label || key}: ${value.join(' + ')}`;
   const label = Array.isArray(spec?.options) && spec.options.find(([id]) => id === value)?.[1];
   return `${spec?.label || key}: ${label || value}`;
@@ -1531,6 +1626,7 @@ function renderList({ refreshAnalysis = true } = {}) {
   scrollToSelected();
   updateSelection();
   renderParticipationStatus();
+  renderBallFilter();
   renderPlayerFilter();
   renderFilterCounts();
   renderFilterDataWarning();
