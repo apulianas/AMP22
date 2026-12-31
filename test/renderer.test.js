@@ -764,8 +764,8 @@ test('NGS-only filters and disagreement details keep flags separate from numeric
   assert.equal(r.S.plays[0].charting.box, 6);
   r.S.curPlay = 0;
   r.renderInfo();
-  assert.match(r.elements.get('play-adv').innerHTML, /NFL Pro \/ NGS: NGS blitz/);
-  assert.match(r.elements.get('play-adv').innerHTML, /class="tag warning">Data disagreement: Motion · FTN No retained; NFL Pro Yes/);
+  assert.match(r.elements.get('play-source-list').innerHTML, /NFL Pro \/ NGS: NGS blitz/);
+  assert.match(r.elements.get('play-adv').innerHTML, /class="play-warning">Data disagreement: Motion · FTN No retained; NFL Pro Yes/);
 });
 
 test('saving presets persists a deep snapshot, rejects duplicate names, reports failures and deletes without clearing filters', async () => {
@@ -1598,4 +1598,46 @@ test('export clips carry only the rewinds the trimmed range keeps, timed from th
   assert.deepEqual(JSON.parse(JSON.stringify(trimmed.rewinds)), [{ at: 2, seconds: 1.966667, speed: 1 }]);
   assert.equal('rewinds' in plain, false, 'clips without rewinds keep the plain export shape');
   assert.equal('trimEdited' in trimmed, false);
+});
+
+test('ball carrier/receiver filter matches involvement rather than on-field presence or mentions', () => {
+  const r = renderer();
+  const flowers = { id: '00-4', name: 'Zay Flowers', position: 'WR' };
+  const credit = (i, role, id, name, flags = {}) => {
+    const p = r.S.plays[i];
+    p.names[role] = name;
+    p.playerIds[role] = id;
+    Object.assign(p.flags, flags);
+  };
+  r.S.sel.team = 'BAL';
+  for (const p of r.S.plays) p.onField = { offense: [flowers], defense: [] };
+  credit(0, 'receiver', '00-4', 'Z.Flowers', { complete_pass: true });
+  credit(1, 'rusher', '00-4', 'Z.Flowers');
+  credit(2, 'receiver', '00-9', 'K.Coleman', { complete_pass: true });
+  credit(3, 'receiver', '00-4', 'Z.Flowers', { incomplete_pass: true });
+  r.derivePlays();
+  r.renderAdvancedFilters();
+  const html = () => r.elements.get('ball-choice').innerHTML;
+  assert.match(html(), /<option value="touch:00-4">Zay Flowers \(2 plays\)/);
+  assert.ok(html().indexOf('Zay Flowers') < html().indexOf('K.Coleman'), 'analyzed team first');
+  r.setAdvancedChoice('ballPlayer', 'touch:00-4');
+  assert.deepEqual(r.visible(), [0, 1]);
+  assert.match(html(), /Carries \(1\).*Catches \(1\).*Targets \(2\)/);
+  assert.match(r.elements.get('active-filter-chips').innerHTML, /Touches: Zay Flowers/);
+  for (const [role, expected] of [['carry', [1]], ['catch', [0]], ['target', [0, 3]]]) {
+    r.setAdvancedChoice('ballRole', role);
+    assert.deepEqual(r.visible(), expected, role);
+  }
+  r.S.filter.type = 'run';
+  r.renderList();
+  assert.deepEqual(r.visible(), []);
+  assert.match(html(), /<option value="target:00-4" selected>Zay Flowers \(0 plays\)/, 'the selection stays visible with no matches');
+  r.renderAdvancedFilters();
+  assert.equal(r.S.filter.choices.ballPlayer, 'target:00-4');
+  r.S.filter.type = 'all';
+  r.setAdvancedChoice('ballPlayer', '');
+  assert.equal(r.visible().length, 5);
+  assert.match(html(), /<option value="target" selected>/, 'clearing the player keeps the involvement choice');
+  r.clearAllFilters();
+  assert.match(html(), /<option value="touch" selected>/);
 });

@@ -166,7 +166,46 @@ async function exerciseWorkflows({ app, win }) {
   await js('dockAngle()');
   await until('detachedAngle === null');
   if (process.env.A22_HEADLESS === '1') assert.ok(BrowserWindow.getAllWindows().every(window => !window.isVisible()));
+  await js(`$('btn-play').click()`);
+  assert.equal(await js(`$('btn-play').getAttribute('aria-label')`), 'Pause');
+  await js(`pause()`);
+  assert.equal(await js(`$('btn-play').getAttribute('aria-label')`), 'Play');
+  await js(`$('btn-more').click()`);
+  await until(`document.activeElement.id === 'btn-refresh'`);
+  const playBeforeMenu = await js(`S.curPlay`);
+  await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))`);
+  assert.equal(await js(`document.activeElement.id`), 'btn-help', 'arrow keys move through an open menu');
+  assert.equal(await js(`S.curPlay`), playBeforeMenu, 'menu keys do not move through plays');
+  await js(`$('btn-help').click()`);
+  assert.equal(await js(`!$('help').hidden && !$('more-menu').matches(':popover-open')`), true);
+  await js(`$('help-close').click(); $('play-playlist').click(); $('playlist-menu').querySelector('[data-playlist-new]').click()`);
+  assert.equal(await js(`document.activeElement.id`), 'playlist-name');
+  await js(`$('playlist-name').value = '<Red zone>'; $('playlist-dialog').querySelector('[type=submit]').click()`);
+  await until(`$('playlist-dialog').hidden`);
+  assert.equal(await js(`$('playlist-menu').querySelector('[aria-checked="true"]').textContent`), '<Red zone>');
+  assert.deepEqual(await js(`S.gameData.playlists.map(list => [list.name, list.playIds.length])`), [['<Red zone>', 1]]);
+  await js(`$('playlist-menu').querySelector('[data-playlist-new]').click(); $('playlist-name').value = '<red ZONE>'; $('playlist-dialog').querySelector('[type=submit]').click()`);
+  assert.match(await js(`$('playlist-error').textContent`), /already exists/);
+  await js(`$('playlist-cancel').click()`);
   await js(`$('btn-settings').click()`);
+  const pane = () => js(`[...document.querySelectorAll('#settings-panes > section')].filter(section => section.getClientRects().length).map(section => section.id).join() + ':' + $('settings-title').textContent`);
+  assert.equal(await pane(), 'settings-general:General');
+  assert.equal(await js(`(() => {
+    const box = element => element.getBoundingClientRect();
+    const panel = box(document.querySelector('.settings-panel')), footer = box(document.querySelector('.settings-panel > .actions'));
+    return footer.left >= box(document.querySelector('.settings-sidebar')).right - 1 && footer.bottom <= panel.bottom &&
+      box($('set-save')).bottom < panel.bottom && box($('settings-panes')).bottom <= footer.top + 1;
+  })()`), true, 'the Settings footer stays inside the panel, beside the sidebar');
+  await js(`$('settings-nav').querySelector('[aria-selected="true"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))`);
+  assert.equal(await pane(), 'settings-about:About', 'arrow keys wrap around the sidebar');
+  assert.equal(await js(`document.activeElement.id`), 'settings-tab-about');
+  await js(`$('settings-tab-shortcuts').click(); $('shortcut-table').querySelector('.kadd').click(); $('settings-tab-playback').click()`);
+  assert.equal(await js(`capture`), null, 'leaving Shortcuts stops waiting for a key');
+  await js(`$('set-jump').value = '7'; $('btn-settings').click()`);
+  assert.equal(await js(`$('set-jump').value`), '7', 'the menu shortcut keeps unsaved edits');
+  await js(`$('set-export-trim').value = '-1'; $('set-save').click()`);
+  assert.equal(await pane(), 'settings-export:Export', 'an invalid value in another pane is shown instead of silently blocking Save');
+  assert.equal(await js(`document.activeElement.id`), 'set-export-trim');
   assert.equal(await js(`$('set-report-format').value`), 'csv');
   assert.equal(await js(`$('set-report-advanced').checked`), false);
   await js(`

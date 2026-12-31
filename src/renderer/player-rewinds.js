@@ -14,6 +14,7 @@
     const locked = () => !clip() || !!options.locked();
     const ratio = seconds => Math.max(0, Math.min(1, seconds / clip().len));
 
+    let statusClip = null;
     function status(message, error = false) {
       $('rewind-status').textContent = message;
       $('rewind-status').classList.toggle('error', error);
@@ -62,6 +63,7 @@
       return lane;
     }
     function sync() {
+      if (clip() !== statusClip) { statusClip = clip(); status(''); }
       const c = clip(), list = entries();
       host.hidden = !c;
       $('add-rewind').disabled = locked();

@@ -452,9 +452,38 @@
     return out;
   }
 
+  /** The same facts as tags(), as labeled [name, value] rows for each side of the ball. */
+  function details(play) {
+    const pers = play.personnel;
+    const c = play.charting || {};
+    const star = pers?.inferred ? '*' : '';
+    const yesNo = value => value ? 'Yes' : 'No';
+    const list = (...values) => values.filter(Boolean).join(', ');
+    const front = pers?.defense && (['Jumbo', 'Jumbo nickel', '32 dime'].includes(pers.defense) ? pers.defense :
+      /-4$/.test(pers.front) ? `${pers.defense} base` : `${pers.defense} ${pers.front}`);
+    const rows = entries => entries.filter(([, value]) => value);
+    return {
+      offense: rows([
+        ['Personnel', pers?.offense ? `${formatOffensePackage(pers.offense, play)}${star}` : formationModifier(play)],
+        ['Alignment', list(c.qbLocation, c.formation, c.backfield != null && `${c.backfield} in backfield`)],
+        ['Pre-snap', list(c.noHuddle && 'No-huddle', c.motion && 'Motion')],
+        ['Concept', list(c.playAction && 'Play action', c.rpo && 'RPO', c.screen && 'Screen')],
+      ]),
+      defense: rows([
+        ['Package', front && `${front}${star || (pers.defenseInferred ? '*' : '')}`],
+        ['Coverage', [c.coverage, c.manZone].filter(Boolean).join(' ')],
+        ['Box', list(c.box && String(c.box), c.boxCategory && `NGS ${c.boxCategory}`)],
+        ['Rushers', list(c.rushers && String(c.rushers), c.blitzers && `${c.blitzers} blitzer${c.blitzers === 1 ? '' : 's'}`)],
+        ['NGS blitz', c.blitz != null && yesNo(c.blitz)],
+        ['NGS pressure', c.pressure != null && yesNo(c.pressure)],
+        ['NGS personnel', c.defPersonnelGroup],
+      ]),
+    };
+  }
+
   return {
     PARTICIPATION_FIRST_SEASON, CHARTING_FIRST_SEASON, PARTICIPATION_COLUMNS, CHARTING_COLUMNS, DEFENSE_ORDER,
-    parsePersonnel, offenseCode, defensePackage, compositionPackage, formatDefensePackage, coverageLabel, formationLabel, onFieldPlayers, attach, tags, playerKey, inferPersonnel, isScrimmage,
+    parsePersonnel, offenseCode, defensePackage, compositionPackage, formatDefensePackage, coverageLabel, formationLabel, onFieldPlayers, attach, tags, details, playerKey, inferPersonnel, isScrimmage,
     needsDepthPosition, attachDepthPositions, annotateEligible, displayPosition, playerPositionRank, orderedPlayers, attachNFLProCharting,
     directSnapTarget, directSnapPlayer, formationModifier, formatOffensePackage,
   };
