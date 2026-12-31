@@ -7,7 +7,7 @@ const { run, ffmpegFlags, decoderArgs, processorDecoders } = require('./media');
 
 // Raise this when the methods change, or how they decode film (with a new FFmpeg, for example), so that every
 // computer is tested once more.
-const VERSION = 1;
+const VERSION = 2;
 const METHODS = {
   win32: [
     { decoder: 'qsv', name: 'Intel Quick Sync', counts: [3, 6] },
@@ -15,7 +15,8 @@ const METHODS = {
     // Works with any graphics hardware, but is slower than the two above where they work.
     { decoder: 'd3d11va', name: 'Direct3D 11', counts: [3, 6], lastResort: true },
   ],
-  darwin: [{ decoder: 'videotoolbox', name: 'Apple media engine', counts: [4, 8, 12] }],
+  // Neighboring counts are too close to tell apart: 8 decoders are only 3% slower than 12 on an M1 Pro.
+  darwin: [{ decoder: 'videotoolbox', name: 'Apple media engine', counts: [4, 12] }],
 };
 // Hardware has to be this much faster than the processor alone to be used, and more decoders this much faster than fewer.
 const WORTHWHILE = 1.1;
@@ -28,14 +29,15 @@ const SHRINK = ['-an', '-sn', '-dn', '-fps_mode', 'passthrough', '-filter_thread
 
 /**
  * Four seconds of H.264 that take about as long to decode as recorded All-22 film: a grainy texture seen by a
- * panning camera, 1080p at 59.94 fps, 8 Mbps, without B-frames.
+ * panning camera, 1080p at 59.94 fps, 8 Mbps, without B-frames. A lower bitrate is easier for the processor but not for
+ * a Mac's media engine. With a small buffer it would depend on x264's threads, and so on the computer's cores.
  */
 async function sampleFilm(signal) {
   const source = 'color=c=0x4a7a3a:s=2304x1296:r=60000/1001,noise=alls=40:allf=u,gblur=sigma=1.2,loop=loop=-1:size=1:start=0,'
     + "crop=1920:1080:x='190+180*sin(n/40)':y='100+90*sin(n/55)',noise=alls=6:allf=t";
   const { stdout } = await run(ffmpegPath(), ['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', source, '-frames:v', '240',
     '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-bf', '0', '-refs', '1',
-    '-g', '120', '-keyint_min', '120', '-sc_threshold', '0', '-b:v', '8M', '-maxrate', '8M', '-bufsize', '4M', '-f', 'h264', 'pipe:1'],
+    '-g', '120', '-keyint_min', '120', '-sc_threshold', '0', '-b:v', '8M', '-maxrate', '8M', '-bufsize', '16M', '-threads', '4', '-f', 'h264', 'pipe:1'],
   { binary: true, signal });
   return stdout;
 }
@@ -168,8 +170,9 @@ function choose(results) {
 /**
  * Finds the fastest way to decode film on this computer in 10 to 20 seconds, using a made-up sample.
  * Returns the choice for analyzeFilm and every result; `speed` is relative to the processor alone.
+ * With a single method to try, there is time for more rounds, which make the result steadier.
  */
-async function testHardware({ signal, methods = METHODS[process.platform] ?? [], rounds = 4 } = {}) {
+async function testHardware({ signal, methods = METHODS[process.platform] ?? [], rounds = methods.length > 1 ? 4 : 8 } = {}) {
   const stop = new AbortController();
   const ended = AbortSignal.any([signal, stop.signal].filter(Boolean));
   try {
@@ -268,4 +271,4 @@ function thisMachine() {
   return [VERSION, process.platform, process.arch, os.cpus()[0]?.model.trim(), os.cpus().length].join('|');
 }
 
-module.exports = { HardwareTest, testHardware, takeTurns, choose };
+module.exports = { HardwareTest, testHardware, sampleFilm, takeTurns, choose };

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { HardwareTest, testHardware, takeTurns, choose } = require('../src/main/hardware-test');
+const { HardwareTest, testHardware, sampleFilm, takeTurns, choose } = require('../src/main/hardware-test');
 
 test('hardware is chosen only when clearly faster, with no more decoders than help', () => {
   const quickSync = (count, speed) => ({ decoder: 'qsv', name: 'Intel Quick Sync', count, speed });
@@ -13,6 +13,12 @@ test('hardware is chosen only when clearly faster, with no more decoders than he
   assert.deepEqual(choose([quickSync(3, 0.8), quickSync(6, 1.08)]), { decoder: null, count: 0 });
   assert.deepEqual(choose([{ decoder: 'cuvid', name: 'NVIDIA NVDEC', problem: 'unavailable' }]), { decoder: null, count: 0 });
   assert.deepEqual(choose([]), { decoder: null, count: 0 });
+});
+
+test('the sample is as heavy as recorded film, however many cores made it', async () => {
+  const megabits = (await sampleFilm()).length * 8 / 1e6;
+  const seconds = 240 / (60000 / 1001);
+  assert.ok(Math.abs(megabits / seconds - 8) < 0.5, `${(megabits / seconds).toFixed(1)} Mbps`);
 });
 
 test('decoders are not timed while those before them finish what they were given', async () => {

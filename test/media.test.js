@@ -146,7 +146,7 @@ test('hardware is only planned for films that it decodes like the processor', ()
   assert.deepEqual(plan({}, direct3d), { count: 3, grouped: true, decoder: ['-hwaccel', 'd3d11va'] });
   assert.equal(plan({ bFrames: 2 }, quickSync), null, 'it would also score the B-frames that the processor skips');
   assert.equal(plan({ bFrames: 2 }, direct3d).grouped, false, 'stretches of films with B-frames are not joined');
-  assert.equal(plan({}, { decoder: 'videotoolbox', count: 8 }).grouped, false);
+  assert.deepEqual(plan({}, { decoder: 'videotoolbox', count: 12 }), { count: 12, grouped: true, decoder: ['-hwaccel', 'videotoolbox'] });
   assert.equal(plan({ pixFmt: 'yuv420p10le' }, quickSync), null);
   assert.equal(plan({ codec: 'av1' }, quickSync), null);
   assert.equal(plan({}, { decoder: null, count: 0 }), null, 'the processor alone was fastest');

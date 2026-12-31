@@ -340,19 +340,18 @@ function processorDecoders() {
 /**
  * How to decode this film's stretches in hardware alongside the processor, or null for the processor alone.
  * `chosen` is {decoder, count} from the hardware test; without it, only Apple silicon uses hardware.
- * A22_HW_DECODERS=<count>[:<decoder>[:grouped]] overrides it to measure other settings; 0 turns hardware off.
+ * A22_HW_DECODERS=<count>[:<decoder>] overrides it to measure other settings; 0 turns hardware off.
  */
 function hardwarePlan({ codec, pixFmt, bFrames }, chosen) {
-  const override = /^(\d+)(?::(\w+))?(:grouped)?$/.exec(process.env.A22_HW_DECODERS || '');
+  const override = /^(\d+)(?::(\w+))?$/.exec(process.env.A22_HW_DECODERS || '');
   const { decoder, count } = override ? { decoder: override[2] || 'videotoolbox', count: Number(override[1]) }
     : chosen ?? { decoder: 'videotoolbox', count: process.platform === 'darwin' && process.arch === 'arm64' ? 6 : 0 };
   if (!count || !['h264', 'hevc'].includes(codec) || !['yuv420p', 'yuvj420p'].includes(pixFmt)) return null;
   // These ignore -skip_frame, so they would score B-frames that the processor skips.
   if (VENDOR_DECODERS.includes(decoder) && bFrames) return null;
-  // Starting a decoder takes long on Windows, so each process decodes many stretches. That needs clean places to
-  // join them, which films with B-frames may not have. On a Mac each stretch has its own process.
-  const grouped = (decoder !== 'videotoolbox' || !!override?.[3]) && !bFrames;
-  return { count, grouped, decoder: decoderArgs(decoder, codec) };
+  // Starting a decoder takes long, so each process decodes many stretches. That needs clean places to join them,
+  // which films with B-frames may not have.
+  return { count, grouped: !bFrames, decoder: decoderArgs(decoder, codec) };
 }
 
 const filmSeconds = (spans) => spans.reduce((sum, { start, before }) => sum + before - start, 0);
