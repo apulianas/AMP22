@@ -51,8 +51,13 @@ contextBridge.exposeInMainWorld('api', {
   cancelAnalysis: (file) => ipcRenderer.invoke('film:cancel', file),
   exportClips: (request) => ipcRenderer.invoke('clips:export', request),
   previewFrame: (file, time) => ipcRenderer.invoke('clips:preview', { file, time }),
+  prepareClip: (clip, ahead = false) => ipcRenderer.invoke('tracking:prepare', clip, ahead),
+  findSnap: (cameras, wanted = false) => ipcRenderer.invoke('tracking:snap', cameras, wanted),
+  locatePlayer: (clip, time, point) => ipcRenderer.invoke('tracking:locate', clip, time, point),
   trackPlayer: (request) => ipcRenderer.invoke('tracking:analyze', request),
   cancelTracking: () => ipcRenderer.invoke('tracking:cancel'),
+  stopPreparingClips: () => ipcRenderer.invoke('tracking:stop'),
+  releaseClips: () => ipcRenderer.invoke('tracking:release'),
   onTrackingProgress: (cb) => {
     const h = (_e, fraction) => cb(fraction);
     ipcRenderer.on('tracking:progress', h);

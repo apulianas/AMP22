@@ -1,7 +1,7 @@
 /* global A22 */
 (function () {
   'use strict';
-  const T = A22.tracking, R = A22.rewind;
+  const T = A22.tracking;
   const $ = id => document.getElementById(`highlight-${id}`);
 
   function graphic(track, appearance, width, photo) {
@@ -48,102 +48,374 @@
   }
 
   A22.createHighlightEditor = function (options) {
-    const video = $('video'), otherVideo = $('other-video'), canvas = $('canvas');
-    let clip = null, angle = 'sideline', busy = false, requestedTime = 0;
-    let pendingSeek = null, seekFrame = null;
-    // Rewind playback: `reverse` is the rewind being stepped backward, `consumed` those already played.
-    let reverse = null, consumed = new Set(), loop = null, rewinds = [];
-    let job = null, running = null, analysisQueue = Promise.resolve();
-    let offense = [], offenseTime = null, suggestion = null;
-    let saving = Promise.resolve();
-    const saveErrors = new Map();
-    const saveKey = value => value.highlightKey || value;
-    let photoRevision = 0;
-    let viewports = null, themeChoices = [], themeSaving = false, playerChoices = [], snapSaving = false;
-    const photos = new Map();
-    const graphics = new WeakMap();
-    const base = (camera = angle) => camera === 'sideline' ? clip.aStart : clip.bStart;
-    const otherAngle = () => angle === 'sideline' ? 'endzone' : 'sideline';
+    const canvas = $('canvas');
+    let clip = null, angle = 'sideline', viewports = null;
+    // Players being followed or waiting their turn: one request each, as { clip, angle, value, progress }.
+    const jobs = new Map();
+    let running = null, analysisQueue = Promise.resolve();
+    let saving = Promise.resolve(), snapSaving = false, preparing = null, confirming = false;
+    let reviewing = null, hinted = '', fading = null;
+    let preparations = 0, photoRevision = 0, themeChoices = [], themeSaving = false, playerChoices = [];
+    const saveErrors = new Map(), saveKey = value => value.highlightKey || value;
+    // What is on the plays edited since launch. Opening a play again continues with the same object, so that work
+    // still going on, or not saved yet, is never replaced by an older copy.
+    const edited = new Map();
+    const unsearched = new WeakSet(); // Plays whose film could not be searched for the snap.
+    const photos = new Map(), graphics = new WeakMap(), undo = new WeakMap();
+    const faces = new WeakMap(); // Players up close when they were picked, to compare with later frames.
+
+    const player = A22.createClipPlayer({
+      elements: { sideline: $('film-sideline'), sidelineQuick: $('quick-sideline'), endzone: $('film-endzone'), endzoneQuick: $('quick-endzone') },
+      draw,
+      onState: syncPlayback,
+      onEnd: () => options.onEnd?.(),
+      onError: error => say(`This film could not be shown${error?.message ? `: ${error.message}` : '.'}`, true),
+    });
+    const base = (camera = angle, of = clip) => camera === 'sideline' ? of.aStart : of.bStart;
+    const other = () => angle === 'sideline' ? 'endzone' : 'sideline';
     const track = () => clip?.highlights?.[angle];
-    const start = () => (angle === 'sideline' ? clip.aStart : clip.bStart) + clip.trim;
-    const end = () => base() + clip.len - (clip.trimEnd ?? 0);
-    const time = () => video.currentTime;
-    const retained = () => !!clip && time() >= start() && time() < end();
+    const start = () => base() + clip.trim, end = () => base() + clip.len - (clip.trimEnd ?? 0);
+    const time = () => base() + player.position;
+    const retained = () => !!clip && player.position >= clip.trim - 1e-6 && player.position < clip.len - (clip.trimEnd ?? 0);
+    const following = () => jobs.has(track());
+    /** Places to check in one camera, leaving out film that is trimmed away. */
+    function checks(camera = angle, of = clip) {
+      const from = base(camera, of) + of.trim, to = base(camera, of) + of.len - (of.trimEnd ?? 0);
+      return (of.highlights?.[camera]?.checks || []).filter(check => check.t >= from && check.t < to);
+    }
+    const at = ratio => String(Math.max(0, Math.min(1, ratio)));
+
+    /** The film a request is about: the whole play, or a minute of it around `near` if it is longer than that. */
+    function request(of, camera, near = 0) {
+      const from = Math.max(0, Math.min(of.len - T.MAX_SECONDS, near - 10));
+      return { file: of.file, start: base(camera, of) + from, len: Math.min(T.MAX_SECONDS, of.len), angle: camera };
+    }
+
+    const picker = A22.createPlayerPicker({
+      film: canvas, overlay: $('reticle'),
+      viewportAt(x, y) {
+        for (const [name, box] of Object.entries(viewports || {})) {
+          if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) return { name, box };
+        }
+        return null;
+      },
+      pictures: () => player.pictures,
+      locate: (camera, point) => window.api.locatePlayer(request(clip, camera, player.position), base(camera) + player.position, point),
+      pick, onChange: syncPicking,
+    });
     const rewindTimeline = A22.createRewindTimeline({
       clip: () => clip,
       locked: () => !!options.isExporting?.(),
-      ready: () => frameReady(),
-      pause: () => stopPlayback(),
-      playhead: () => time() - base(),
-      changed: () => { stopPlayback(); options.onRewind?.(clip); draw(); },
+      ready: () => player.ready,
+      pause: () => player.pause(),
+      playhead: () => player.position,
+      say,
+      changed: () => { player.pause(); options.onRewind?.(clip); draw(); },
     });
-    function requireRetained() {
-      if (!frameReady()) {
-        status('Wait for the selected frame to finish loading before editing player annotations.', true);
-        return false;
-      }
-      if (retained()) return true;
-      status('This frame is removed. Seek inside the retained range before editing player annotations.', true);
-      return false;
-    }
-    function status(message, error = false) {
+
+    function say(message, error = false) {
+      clearTimeout(fading);
       $('status').textContent = message;
       $('status').classList.toggle('error', error);
+      if (message && !error) fading = setTimeout(() => { $('status').textContent = ''; }, 7000);
     }
-    function setBusy(value) {
-      busy = value;
-      $('controls').disabled = !clip || options.isClean();
-      $('cancel').hidden = !value;
-      $('progress-panel').hidden = !value;
-      options.onBusy(value);
+    function settled() {
+      if (player.ready) return true;
+      say('One moment, this frame is still loading.', true);
+      return false;
+    }
+    function syncJobs() {
+      showProgress();
+      options.onBusy(jobs.size > 0);
     }
     function persist(current = clip) {
       const value = structuredClone(current.highlights);
-      if (clip === current && !busy) status('Saving clip annotations...');
+      edited.set(saveKey(current), current.highlights);
       saving = saving.then(() => options.save(current, value)).then(() => {
         saveErrors.delete(saveKey(current));
-        if (clip === current && !busy) status('Clip annotations saved locally. Review assisted tracks before exporting.');
-      }).catch(error => { saveErrors.set(saveKey(current), error); status(`Annotations could not be saved: ${error.message}`, true); });
+      }).catch(error => { saveErrors.set(saveKey(current), error); say(`This player could not be saved: ${error.message}`, true); });
+      options.onEdit?.(current);
       return saving;
     }
-    function ensureTrack() {
-      if (!track()) {
+    function ensureTrack(camera = angle) {
+      if (!clip.highlights?.[camera]) {
         clip.highlights ||= {};
         const marked = options.getSnap?.(clip);
-        clip.highlights[angle] = { ...T.defaults(options.defaults()), name: '', id: null, points: [],
-          snap: marked?.confirmed ? base() + marked.time : null };
+        clip.highlights[camera] = { ...T.defaults(options.defaults()), name: '', id: null, points: [],
+          snap: marked?.confirmed ? base(camera) + marked.time : null };
       }
-      return track();
+      return clip.highlights[camera];
     }
+
+    /* Picking and following */
+
+    function togglePicking() {
+      if (picker.active) { picker.stop(); return; }
+      if (!clip || options.isExporting?.()) return;
+      player.pause();
+      options.openPlayer?.();
+      if (options.isClean()) { say('Plain film is on. Turn it off to show a player.', true); return; }
+      picker.start();
+    }
+    function syncPicking(active) {
+      for (const id of ['pick', 'pick-first', 'fix']) $(id).setAttribute('aria-pressed', String(active));
+      syncReview();
+      syncHint();
+    }
+    async function pick(camera, point) {
+      if (!clip || confirming) return;
+      if (!camera) { say('Click inside the picture.', true); return; }
+      player.pause();
+      if (!settled()) return;
+      const current = clip, position = player.position;
+      confirming = true;
+      let who = point;
+      try { who = await window.api.locatePlayer(request(current, camera, position), base(camera) + position, point); }
+      catch { /* Follow them anyway; that reports what is wrong with the film. */ }
+      finally { confirming = false; }
+      if (clip !== current || player.position !== position) return;
+      if (who === null) { say('No one is there. Click on a player’s chest.', true); return; }
+      who ??= point; // The question was abandoned before it was answered.
+      if (camera !== angle) setCamera(camera);
+      const value = ensureTrack(), t = time(), anchors = T.anchorsOf(value).filter(anchor => Math.abs(anchor.t - t) > 0.2);
+      if (anchors.length >= T.MAX_ANCHORS) { say('This player has been picked many times already. Undo some picks first.', true); return; }
+      // While they are still being followed, going back means to before the first of these picks.
+      if (!following()) undo.set(value, [...(undo.get(value) || []), structuredClone({ points: value.points, anchors: value.anchors, checks: value.checks })]);
+      value.anchors = [...anchors, { t, x: point.x, y: point.y }].sort((a, b) => a.t - b.t);
+      value.points = [...value.points.filter(p => Math.abs(p.t - t) > 0.06), { t, x: who.x, y: who.y }].sort((a, b) => a.t - b.t).slice(0, T.MAX_POINTS);
+      value.checks = [];
+      const face = document.createElement('canvas');
+      face.width = face.height = 192;
+      if (closeUp(face, player.pictures?.[angle], who, value)) faces.set(value, face);
+      reviewing = null;
+      picker.stop();
+      persist();
+      return follow(current, angle);
+    }
+    /** Follows a player from all their picks. Others already being followed are finished first; an older request for this one is not. */
+    function follow(current, camera) {
+      const value = current.highlights[camera], next = { clip: current, angle: camera, value, progress: 0 };
+      const wanted = () => jobs.get(value) === next, shown = () => clip === current && angle === camera;
+      const stopped = running?.value === value ? cancelRunning() : null;
+      jobs.set(value, next);
+      syncJobs();
+      syncControls();
+      draw();
+      say('');
+      analysisQueue = analysisQueue.then(async () => {
+        await stopped;
+        if (!wanted()) return;
+        running = next;
+        showProgress();
+        try {
+          const film = request(current, camera, value.anchors[0].t - base(camera, current));
+          const anchors = value.anchors.filter(anchor => anchor.t >= film.start - 0.05 && anchor.t <= film.start + film.len);
+          const result = await window.api.trackPlayer({ ...film, anchors });
+          if (!wanted()) return;
+          if (!result) throw new Error('it was interrupted. Try again.');
+          value.points = result.points;
+          value.checks = result.checks;
+          await persist(current);
+          if (!wanted()) return;
+          if (saveErrors.has(saveKey(current))) throw new Error(`they could not be saved (${saveErrors.get(saveKey(current)).message})`);
+          if (shown()) {
+            say(result.points.length < 3 ? 'They could not be followed from here. Try a frame where they stand clear of others.'
+              : checks().length ? '' : 'Followed through the play. Play it once to be sure.', result.points.length < 3);
+          }
+        } catch (error) {
+          if (!wanted()) return;
+          restore(value, current, camera);
+          say(`${shown() ? 'The player' : 'A player you picked earlier'} was not followed: ${error.message}`, true);
+        } finally {
+          running = null;
+          if (wanted()) { jobs.delete(value); syncJobs(); syncControls(); draw(); }
+        }
+      });
+      return analysisQueue;
+    }
+    /** Puts a player back to how they were before the latest pick. */
+    function restore(value, current = clip, camera = angle) {
+      const before = undo.get(value)?.pop();
+      if (!before) return false;
+      for (const key of ['points', 'anchors', 'checks']) {
+        if (before[key] === undefined) delete value[key];
+        else value[key] = before[key];
+      }
+      if (!value.points.length && current.highlights?.[camera] === value) delete current.highlights[camera];
+      persist(current);
+      return true;
+    }
+    async function cancelRunning() {
+      if (!running) return;
+      try { await window.api.cancelTracking(); }
+      catch (error) { say(`Could not stop following: ${error.message}`, true); }
+    }
+    /** Gives up on the player being followed in this camera. */
+    function abandon() {
+      const job = jobs.get(track());
+      if (!job) return null;
+      jobs.delete(job.value);
+      syncJobs();
+      if (running === job) cancelRunning();
+      return job;
+    }
+    function cancelTracking() {
+      const job = abandon();
+      if (!job) return;
+      restore(job.value, job.clip, job.angle);
+      say('Cancelled. Nothing was changed.');
+      syncControls();
+      draw();
+    }
+    function undoPick() {
+      if (following()) return cancelTracking();
+      const value = track();
+      if (!value || !restore(value)) return;
+      reviewing = null;
+      say('Pick undone.');
+      syncControls();
+      draw();
+    }
+    function removeTrack() {
+      if (!track()) return;
+      abandon();
+      delete clip.highlights[angle];
+      reviewing = null;
+      persist();
+      say('Player removed from this camera.');
+      syncControls();
+      draw();
+    }
+    function showProgress() {
+      const job = jobs.get(track());
+      $('progress-panel').hidden = !job;
+      if (!job) return;
+      $('progress').value = job.progress;
+      $('progress-label').textContent = running && running !== job ? 'Waiting for the other player…' : `Following the player… ${Math.round(job.progress * 100)}%`;
+    }
+
+    /* Checking */
+
+    /** Draws the film around a player into a small square. */
+    function closeUp(target, picture, point, { radius }) {
+      if (!picture?.videoWidth || !point) return false;
+      const side = picture.videoWidth * radius * 2.5;
+      const ctx = target.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, target.width, target.height);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(picture, point.x * picture.videoWidth - side / 2, point.y * picture.videoHeight - side / 2, side, side, 0, 0, target.width, target.height);
+      return true;
+    }
+
+    function nextCheck() {
+      const found = checks();
+      if (!found.length) {
+        say(following() ? 'Still following the player.' : track() ? 'Nothing left to check.' : 'No player is followed in this camera yet.');
+        return;
+      }
+      picker.stop();
+      const after = time() + 0.04;
+      reviewing = found.find(check => check.t > after) || found[0];
+      player.seek(reviewing.t - base());
+      syncReview();
+      syncHint();
+      $('review-yes').focus();
+    }
+    function confirmCheck() {
+      const value = track();
+      if (!reviewing || !value) return false;
+      value.checks = value.checks.filter(check => check !== reviewing);
+      reviewing = null;
+      persist();
+      syncControls();
+      if (checks().length) nextCheck();
+      else say('All checked. Play it once to be sure.');
+      draw();
+      return true;
+    }
+    function syncReview() {
+      if (reviewing && !track()?.checks?.includes(reviewing)) reviewing = null;
+      $('review').hidden = !reviewing || picker.active;
+      if (!reviewing) return;
+      const face = faces.get(track());
+      $('then').hidden = !face;
+      if (face) $('face-then').getContext('2d').drawImage(face, 0, 0);
+      // Out of the way of the player it asks about.
+      const box = viewports?.[angle], where = T.position(track().points, reviewing.t);
+      $('review').classList.toggle('high', !!box && !!where && (box.y + where.y * box.h) / canvas.height > 0.6);
+      const left = checks().length - 1;
+      $('review-title').textContent = reviewing.lost ? 'Lost from here' : 'Is the circle still on your player?';
+      $('review-text').textContent = reviewing.lost ? 'Move ahead to where you can see them again, then pick them.'
+        : left > 0 ? `${left} more to check` : 'Last one';
+      $('review-yes').textContent = reviewing.lost ? 'Leave it' : 'Yes';
+    }
+
+    /* Controls */
+
     function syncControls() {
-      const value = track() || { ...T.defaults(options.defaults()), name: '', snap: null };
-      $('enabled').checked = !!track();
-      $('mode').value = value.mode;
-      $('radius').value = Number((value.radius * 100).toFixed(2));
-      $('name').value = value.name;
-      $('show-name').checked = value.showName;
-      $('show-photo').checked = value.showPhoto;
-      $('snap').value = value.snap === null ? '' : (value.snap - start()).toFixed(3);
-      $('snap').min = 0;
-      $('snap').max = clip ? end() - start() : 0;
-      $('offense-count').textContent = `${offense.length} offensive targets marked`;
-      $('accept-snap').disabled = !suggestion;
-      $('suggestion').textContent = suggestion
-        ? `Suggested snap: ${(suggestion.time - start()).toFixed(2)}s (${suggestion.confidence} relative confidence; ${suggestion.players} marked offensive targets). Review before accepting.`
-        : 'No snap suggestion. Mark at least 3 stationary offensive players on the same pre-snap frame, then run tracking.';
-      const points = value.points || [];
-      syncThemeControls(value);
-      const first = points.find(p => p.t >= start() && p.t < end());
-      const last = points.findLast(p => p.t >= start() && p.t < end());
-      $('review-stop').disabled = !last;
-      $('coverage').textContent = points.length === 1
-        ? job?.value === track() ? 'Position placed. Tracking is running in the background; the motion track appears when analysis finishes.'
-          : 'One position placed, not a motion track. Click the player to track again, or use Track from this frame.'
-        : first && last
-          ? `${points.length} saved positions; first ${(first.t - start()).toFixed(2)}s, last ${(last.t - start()).toFixed(2)}s of ${(end() - start()).toFixed(2)}s. Gaps and footage after the last position are not highlighted. Use Go to last tracked frame to continue a stopped track.`
-          : 'No track in this retained clip. Click the player on the film to start background tracking. Choosing a name or pressing Play preview alone does not run tracking.';
+      const value = track(), shown = value || { ...T.defaults(options.defaults()), name: '', snap: null };
+      const locked = !clip || !!options.isExporting?.();
+      $('controls').disabled = locked || options.isClean();
+      $('off').hidden = locked || !options.isClean();
+      for (const id of ['pick', 'mark-play-snap', 'add-rewind']) $(id).disabled = locked;
+      showProgress();
+      $('start').hidden = !!value;
+      $('result').hidden = !value || following();
+      $('mode').value = shown.mode;
+      $('mode-note').textContent = value?.mode === 'presnap' && value.snap === null ? 'Mark the snap so it knows when to hide.' : '';
+      $('radius').value = Number((shown.radius * 100).toFixed(2));
+      if (document.activeElement !== $('name')) $('name').value = shown.name;
+      $('show-name').checked = shown.showName;
+      $('show-photo').checked = shown.showPhoto;
+      $('undo-pick').disabled = !value || !undo.get(value)?.length;
+      const left = clip ? checks().length : 0;
+      $('next-check').hidden = !left;
+      $('next-check').textContent = `Check ${left} place${left === 1 ? '' : 's'}`;
+      $('coverage').textContent = value && clip ? describe(value) : '';
+      for (const button of $('angles').querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.dataset.angle === angle));
+      $('angles').hidden = ['sideline', 'endzone'].includes(options.mode());
+      syncThemeControls(shown);
+      syncLane();
+      syncReview();
+      syncHint();
     }
-    function syncTrimHandles() {
+    function describe(value) {
+      const from = start(), to = end(), runs = T.stretches(value.points, from - 0.05, to + 0.05), seconds = value => value.toFixed(1);
+      if (value.points.length < 3) return 'Not followed yet. Pick them on a frame where they stand clear of others.';
+      const seen = runs.reduce((sum, run) => sum + run.to - run.from, 0), gaps = [];
+      let last = from;
+      for (const run of [...runs, { from: to, to }]) {
+        if (run.from - last > 0.4) gaps.push(`${seconds(last - base())}–${seconds(run.from - base())} s`);
+        last = run.to;
+      }
+      return `Followed for ${seconds(Math.min(seen, to - from))} of ${seconds(to - from)} seconds.${gaps.length ? ` Hidden or off screen at ${gaps.slice(0, 3).join(', ')}${gaps.length > 3 ? ` and ${gaps.length - 3} more` : ''}.` : ''}`;
+    }
+    function syncLane() {
+      const value = track(), lane = $('lane');
+      lane.hidden = !value;
+      if (!value) { lane.replaceChildren(); return; }
+      const origin = base(), ratio = t => (t - origin) / clip.len, parts = [];
+      const mark = (tag, kind, place) => {
+        const element = document.createElement(tag);
+        element.className = kind;
+        for (const [name, number] of Object.entries(place)) element.style.setProperty(`--${name}`, at(number));
+        parts.push(element);
+        return element;
+      };
+      for (const run of T.stretches(value.points)) mark('i', `run${following() ? ' working' : ''}`, { from: ratio(run.from), to: ratio(run.to) });
+      for (const anchor of T.anchorsOf(value)) mark('i', 'pick', { at: ratio(anchor.t) }).title = 'You picked them here';
+      for (const check of value.checks || []) {
+        if (check.t < start() || check.t >= end()) continue;
+        const button = mark('button', `check${check === reviewing ? ' current' : ''}`, { at: ratio(check.t) });
+        button.type = 'button';
+        button.title = check.lost ? 'Lost from here' : 'They were hard to tell apart here. Check that this is still them.';
+        button.setAttribute('aria-label', `${check.lost ? 'Lost' : 'Check'} at ${(check.t - origin).toFixed(1)} seconds`);
+        button.addEventListener('click', () => { reviewing = check; player.seek(check.t - origin); syncControls(); });
+      }
+      lane.replaceChildren(...parts);
+    }
+    function syncTimeline() {
       for (const boundary of ['start', 'end']) {
         const input = $('trim-' + boundary);
         input.disabled = !clip || !!options.isExporting?.();
@@ -152,68 +424,90 @@
         input.max = clip.len;
         input.step = 1 / clip.fps;
         input.value = value;
-        input.setAttribute('aria-valuetext', `${value.toFixed(2)} seconds from original start${boundary === 'end' ? '; exclusive end' : ''}`);
-        $('trim-' + boundary + '-label').textContent = `${value.toFixed(2)}s`;
+        input.setAttribute('aria-valuetext', `${value.toFixed(2)} seconds`);
       }
-      if (!clip) { rewindTimeline.sync(); return; }
-      // Match the 14px thumbs so removed portions line up with the handles and playhead.
-      const track = ratio => `calc(7px + (100% - 14px) * ${ratio})`;
-      $('time').style.setProperty('--trim-start', clip.trim > 0 ? track(clip.trim / clip.len) : '0%');
-      $('time').style.setProperty('--trim-end', clip.trimEnd > 0 ? track((clip.len - clip.trimEnd) / clip.len) : '100%');
-      syncSnapMarker();
       rewindTimeline.sync();
+      if (!clip) return;
+      const host = $('rewind-timeline');
+      host.style.setProperty('--trim-start', at(clip.trim / clip.len));
+      host.style.setProperty('--trim-end', at((clip.len - (clip.trimEnd ?? 0)) / clip.len));
+      syncSnap();
+      syncLane();
     }
-    function syncSnapMarker() {
-      const value = clip && options.getSnap?.(clip);
-      $('snap-marker').hidden = !value;
-      $('mark-play-snap').disabled = !clip || snapSaving || !!options.isExporting?.() || !options.saveSnap;
-      $('clear-play-snap').disabled = $('mark-play-snap').disabled || !value?.confirmed;
-      $('go-play-snap').disabled = !value || !!options.isExporting?.();
-      $('play-snap-status').textContent = !value && options.snapLearning?.() === false
-        ? 'Snap learning is off. You can still mark this play.' : T.snapLabel(value);
-      if (value) {
-        $('snap-marker').style.setProperty('--snap-position', value.time / clip.len);
-        $('snap-marker').classList.toggle('confirmed', value.confirmed);
+    function syncRuler() {
+      const every = clip.len > 30 ? 10 : clip.len > 12 ? 5 : 2, ticks = [];
+      for (let second = 0; second <= clip.len; second++) {
+        const tick = document.createElement('i');
+        tick.style.setProperty('--at', at(second / clip.len));
+        if (second && second % every === 0) tick.textContent = `${second}s`;
+        ticks.push(tick);
       }
+      $('ruler').replaceChildren(...ticks);
     }
-    async function savePlaySnap(relative, enableTrack = false) {
+    function syncSnap() {
+      const value = clip && options.getSnap?.(clip), locked = !clip || snapSaving || !!options.isExporting?.() || !options.saveSnap;
+      $('snap-marker').hidden = !value;
+      $('mark-play-snap').disabled = locked;
+      $('clear-play-snap').disabled = locked || !value?.confirmed;
+      $('go-play-snap').disabled = !value || !!options.isExporting?.();
+      $('play-snap-status').textContent = value ? T.snapLabel(value)
+        : unsearched.has(clip) ? 'This film could not be searched for the snap. Go to it and press Snap.'
+        : clip && clip.snapFound === undefined && clip.len <= T.MAX_SECONDS ? 'Looking for the snap…' : 'No clear snap was seen. Go to it and press Snap.';
+      if (!value) return;
+      $('snap-marker').style.setProperty('--snap-position', value.time / clip.len);
+      $('snap-marker').classList.toggle('confirmed', value.confirmed);
+    }
+    async function saveSnap(relative) {
       if (!clip || snapSaving || options.isExporting?.() || !options.saveSnap) return;
-      const current = clip, camera = angle;
+      const current = clip;
       snapSaving = true;
-      syncSnapMarker();
+      syncSnap();
       try {
         const result = await options.saveSnap(current, relative);
-        if (enableTrack && !current.highlights?.[camera]) {
-          current.highlights ||= {};
-          current.highlights[camera] = { ...T.defaults(options.defaults()), name: '', id: null, points: [], snap: null };
-        }
-        let changed = false;
-        for (const [name, value] of Object.entries(current.highlights || {})) {
-          if (!['sideline', 'endzone'].includes(name)) continue;
-          value.snap = relative === null ? null : (name === 'sideline' ? current.aStart : current.bStart) + relative;
-          changed = true;
-        }
-        if (changed) await persist(current);
+        const tracks = Object.entries(current.highlights || {}).filter(([name]) => ['sideline', 'endzone'].includes(name));
+        for (const [name, value] of tracks) value.snap = relative === null ? null : base(name, current) + relative;
+        if (tracks.length) await persist(current);
+        else options.onEdit?.(current);
         if (clip === current) {
           syncControls();
           draw();
-          if (!saveErrors.has(saveKey(current))) status(result?.warning || (relative === null ? 'Snap cleared.' : 'Snap confirmed and saved locally.'), !!result?.warning);
+          if (!saveErrors.has(saveKey(current))) say(result?.warning || (relative === null ? 'Snap cleared.' : 'Snap marked.'), !!result?.warning);
         }
       } catch (error) {
-        status(`Snap could not be saved: ${error.message}`, true);
+        say(`The snap could not be saved: ${error.message}`, true);
       } finally {
         snapSaving = false;
-        syncSnapMarker();
+        syncSnap();
       }
+    }
+    function markSnap() {
+      if (!clip || options.isExporting?.()) return;
+      player.pause();
+      if (settled()) return saveSnap(player.position);
+    }
+    function trimTo(boundary, value) {
+      if (!clip || options.isExporting?.() || !Number.isFinite(value)) return;
+      const frame = 1 / clip.fps, snapped = value >= clip.len - frame / 2 ? clip.len : Math.round(value * clip.fps) / clip.fps;
+      if (boundary === 'start') {
+        clip.trim = Math.max(0, Math.min(snapped, clip.len - (clip.trimEnd ?? 0) - frame));
+      } else {
+        const endTime = Math.min(clip.len, Math.max(snapped, clip.trim + Math.min(frame, clip.len - clip.trim)));
+        clip.trimEnd = clip.len - endTime;
+      }
+      clip.trimEdited = true;
+      syncTimeline();
+      syncControls();
+      player.seek(boundary === 'start' ? clip.trim : Math.max(clip.trim, clip.len - (clip.trimEnd ?? 0) - 0.001));
+      options.onTrim?.(clip);
     }
     function syncThemeControls(value = track() || options.defaults()) {
       if (!options.themes) return;
       themeChoices = options.themes();
       const inherited = options.appearance();
       const appearance = T.appearance(value, inherited);
-      $('theme').replaceChildren(new Option('Match play information', 'match'));
+      $('theme').replaceChildren(new Option('Same as the info card', 'match'));
       for (const item of themeChoices) $('theme').add(new Option(item.label, item.value));
-      $('theme').add(new Option('Custom / modified', 'custom'));
+      $('theme').add(new Option('Custom', 'custom'));
       const match = value.theme && themeChoices.find(item => item.theme.background === value.theme.background && item.theme.accent === value.theme.accent);
       $('theme').value = value.theme == null ? 'match' : match?.value || 'custom';
       $('theme-background').value = appearance.background;
@@ -224,11 +518,47 @@
       $('theme-delete').disabled = themeSaving || !$('theme').value.startsWith('saved-');
       $('theme-save').disabled = themeSaving;
     }
+    function syncPlayback({ playing }) {
+      $('play').classList.toggle('playing', playing);
+      $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+      syncHint();
+    }
+
+    /* What to do next, in one line. Parts are text, { key } for a shortcut, or { press } for a fixed key. */
+    function hint() {
+      if (!clip) return [];
+      if (options.isExporting?.()) return ['Exporting. Editing is paused.'];
+      if (picker.active) return ['Put the crosshair on the player and click. ', { press: 'Esc' }, ' cancels.'];
+      if (reviewing) return reviewing.lost ? ['Step ahead with ', { key: 'jumpForward' }, ' until you see them, then press ', { key: 'cutPick' }, ' and click them.']
+        : [{ press: 'Enter' }, ' if it is the right player, or ', { key: 'cutPick' }, ' and click the right one.'];
+      if (following()) return ['Following the player. You can keep editing.'];
+      if (!retained()) return ['This part is trimmed away. Drag the nearest end of the timeline to bring it back.'];
+      const left = checks().length, value = track();
+      if (left) return left === 1 ? ['One place where they were hard to follow. ', { key: 'cutCheck' }, ' goes there.']
+        : [`${left} places where they were hard to follow. `, { key: 'cutCheck' }, ' goes to the next one.'];
+      if (!clip.trim && !clip.trimEnd) return ['Drag the ends of the timeline to trim, or press ', { key: 'cutStart' }, ' and ', { key: 'cutEnd' }, ' at the playhead.'];
+      if (!value && !options.isClean()) return ['To point someone out, press ', { key: 'cutPick' }, ' and click them.'];
+      return options.hasNext?.(clip) ? [{ key: 'nextPlay' }, ' goes to the next play. Your edits are kept.'] : ['That was the last play. Export when you are ready.'];
+    }
+    function syncHint() {
+      const parts = hint().map(part => typeof part === 'string' ? part : part.press ? { kbd: part.press } : { kbd: options.keyFor?.(part.key) || '' });
+      const text = parts.map(part => part.kbd ?? part).join('');
+      if (text === hinted) return;
+      hinted = text;
+      $('hint').replaceChildren(...parts.filter(part => part.kbd !== '').map(part => {
+        if (typeof part === 'string') return document.createTextNode(part);
+        const key = document.createElement('kbd');
+        key.textContent = part.kbd;
+        return key;
+      }));
+    }
+
+    /* Drawing */
+
     function drawTrack(ctx, viewport, camera, timestamp) {
       const value = clip.highlights?.[camera];
-      const p = value && T.visible(value, timestamp) && T.position(value.points, timestamp);
-      const cameraStart = base(camera) + clip.trim;
-      if (!p || options.isClean() || timestamp < cameraStart || timestamp >= base(camera) + clip.len - (clip.trimEnd ?? 0)) return;
+      const p = value && !options.isClean() && T.visible(value, timestamp) && T.position(value.points, timestamp);
+      if (!p) return;
       const appearance = T.appearance(value, options.appearance()), photo = photos.get(value.id);
       const key = JSON.stringify([value.radius, value.name, value.showName, value.showPhoto, appearance, viewport.w]);
       let cached = graphics.get(value);
@@ -236,324 +566,176 @@
         cached = { key, photo, image: graphic(value, appearance, viewport.w, photo) };
         graphics.set(value, cached);
       }
-      const image = cached.image;
+      const { image } = cached;
       ctx.drawImage(image.canvas, viewport.x + p.x * viewport.w - image.anchorX, viewport.y + p.y * viewport.h - image.anchorY);
     }
     function draw() {
-      if (!clip || video.readyState < 2) return;
-      if (video.seeking || options.mode?.() === 'both' && (otherVideo.readyState < 2 || otherVideo.seeking)) return;
+      const pictures = clip && player.pictures;
+      syncTime();
+      if (!pictures) return;
       canvas.hidden = false;
-      if (options.renderPreview) {
-        viewports = options.renderPreview({ canvas, clip, angle, video, otherVideo, time: time() - start(), drawTrack });
-      } else {
-        canvas.width = 960;
-        canvas.height = Math.round(960 * video.videoHeight / video.videoWidth);
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        viewports = { [angle]: { x: 0, y: 0, w: canvas.width, h: canvas.height } };
-        drawTrack(ctx, viewports[angle], angle, time());
-      }
-      const ctx = canvas.getContext('2d');
-      const value = track(), t = time();
-      const p = value && T.position(value.points, t);
-      $('preview-state').textContent = !retained() ? 'Removed frame: play information and player highlights are hidden.'
-        : !value ? 'No player highlight enabled.'
-        : value.mode === 'presnap' && value.snap === null ? 'Set or confirm the snap to preview a pre-snap highlight.'
-          : !T.visible(value, t) ? 'Highlight hidden: this frame is at or after the configured snap.'
-            : !p ? 'Untracked frame. Click the player here to track from this frame.'
-              : value.points.length === 1 ? job?.value === value ? 'Position placed. Tracking in the background; you can keep using the preview.'
-                : 'Position placed only. Click the player to track again.'
-                : 'Showing a saved tracked position. Review that the circle stays on the intended player.';
-      if (reverse) $('preview-state').textContent = `Previewing rewind ${reverse.number} backward at ${reverse.speed}×. The preview steps frame by frame; the export plays it smoothly with reversed audio.`;
-      const viewport = viewports[angle];
-      if (offenseTime !== null && Math.abs(t - offenseTime) < 0.06) {
-        ctx.strokeStyle = '#ffffff';
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 16px sans-serif';
-        offense.forEach((p, index) => {
-          ctx.strokeRect(viewport.x + p.x * viewport.w - 6, viewport.y + p.y * viewport.h - 6, 12, 12);
-          ctx.fillText(String(index + 1), viewport.x + p.x * viewport.w + 9, viewport.y + p.y * viewport.h);
-        });
-      }
-      if (pendingSeek === null) updateTime(time() - base());
+      viewports = options.renderPreview({ canvas, clip, camera: angle, pictures, time: player.position - clip.trim, drawTrack });
+      if (reviewing) closeUp($('face-now'), pictures[angle], T.position(track()?.points || [], time()), track() || {});
+      if (!player.playing) picker.refresh();
     }
-    function updateTime(relative) {
-      $('time').value = Math.max(0, relative);
-      $('time-label').textContent = `${Math.max(0, relative).toFixed(2)} / ${clip.len.toFixed(2)}s`;
-      const inside = relative >= clip.trim && relative < clip.len - (clip.trimEnd ?? 0);
-      $('time').setAttribute('aria-valuetext', `${relative.toFixed(2)} seconds from original start; ${inside ? 'retained' : 'removed'}`);
-    }
-    function frameReady() {
-      return !!clip && pendingSeek === null && video.readyState >= 2 && !video.seeking &&
-        (options.mode?.() !== 'both' || otherVideo.readyState >= 2 && !otherVideo.seeking);
-    }
-    function stopPlayback() {
-      reverse = null;
-      video.pause(); otherVideo.pause();
-      $('play').textContent = 'Play preview';
-    }
-    function syncOther(exact = false) {
-      if (!clip || !otherVideo.readyState) return;
-      const target = base(otherAngle()) + time() - base();
-      if (Math.abs(otherVideo.currentTime - target) > (exact ? 0.000001 : 0.04)) otherVideo.currentTime = target;
-    }
-    function seek(relative) {
+    function syncTime() {
       if (!clip) return;
-      stopPlayback();
-      const target = Math.min(base() + clip.len - 0.001, Math.max(base(), base() + relative));
-      if (offenseTime !== null && Math.abs(target - offenseTime) > 0.06) {
-        offense = [];
-        offenseTime = null;
-        syncControls();
-      }
-      requestedTime = target - base();
-      pendingSeek = requestedTime;
-      updateTime(requestedTime);
-      flushSeek();
+      const { position, rewinding } = player;
+      $('time').value = position;
+      $('time').setAttribute('aria-valuetext', `${position.toFixed(2)} seconds${retained() ? '' : ', trimmed away'}`);
+      $('time-label').textContent = `${position.toFixed(2)} / ${clip.len.toFixed(2)} s`;
+      const notice = rewinding ? `Rewind ${rewinding.number} at ${rewinding.speed}×` : retained() ? '' : 'Trimmed away';
+      if ($('notice').textContent !== notice) $('notice').textContent = notice;
+      $('notice').hidden = !notice;
+      syncHint();
     }
-    function flushSeek(force = false) {
-      if (!clip || pendingSeek === null || !video.readyState) return;
-      const both = options.mode?.() === 'both';
-      if (!force && (seekFrame !== null || video.seeking || both && (!otherVideo.readyState || otherVideo.seeking))) return;
-      if (seekFrame !== null) cancelAnimationFrame(seekFrame);
-      seekFrame = null;
-      const relative = pendingSeek;
-      pendingSeek = null;
-      if (Math.abs(video.currentTime - (base() + relative)) > 0.000001) video.currentTime = base() + relative;
-      syncOther(true);
-      if (!video.seeking && (!both || !otherVideo.seeking)) draw();
-    }
-    function onSeeked() {
-      if (!clip || video.seeking || options.mode?.() === 'both' && otherVideo.seeking) return;
-      draw();
-      // Paint the completed frame before decoding the latest drag position; never restart an in-flight seek.
-      if (pendingSeek !== null && seekFrame === null) seekFrame = requestAnimationFrame(() => {
-        seekFrame = null;
-        flushSeek();
-      });
-    }
-    video.addEventListener('seeked', onSeeked);
-    video.addEventListener('loadedmetadata', () => { if (clip) seek(requestedTime); });
-    otherVideo.addEventListener('loadedmetadata', () => { flushSeek(); syncOther(true); });
-    otherVideo.addEventListener('seeked', onSeeked);
-    for (const source of [video, otherVideo]) {
-      source.addEventListener('loadeddata', draw);
-      source.addEventListener('error', () => status('Cut-up preview could not open this film.', true));
-    }
-    // The rewinds the trimmed play will actually perform, in playing order and original-clip time.
-    function activeRewinds() {
-      return (clip.rewinds || []).map(rewind => {
-        const value = R.effective(rewind, clip.trim, clip.trimEnd ?? 0, clip.len, clip.fps);
-        return value && { ...value, span: R.span(value, clip.fps), number: rewind.color + 1, source: rewind };
-      }).filter(Boolean).sort((a, b) => a.span.turn - b.span.turn);
-    }
-    function startReverse(item) {
-      consumed.add(item.source);
-      reverse = { ...item, began: performance.now() };
-      video.pause(); otherVideo.pause();
-      pendingSeek = item.span.turn;
-      flushSeek(true);
-      draw();
-    }
-    function rewindDue() {
-      if (reverse) return false;
-      const relative = time() - base();
-      const item = rewinds.find(value => !consumed.has(value.source) && relative >= value.span.turn - 0.000001);
-      if (!item) return false;
-      startReverse(item);
-      return true;
-    }
-    function stepReverse() {
-      const { span, speed, began } = reverse, frame = 1 / clip.fps;
-      const wanted = span.turn - (performance.now() - began) / 1000 * speed;
-      if (wanted > span.start - frame / 2) {
-        const target = Math.max(span.start, Math.round(wanted * clip.fps) / clip.fps);
-        if (pendingSeek === null && Math.abs(time() - base() - target) < 1e-6) return;
-        pendingSeek = target;
-        updateTime(target);
-        flushSeek();
-        return;
-      }
-      // The earliest rewound frame has been shown; forward play resumes on the frame after it.
-      reverse = null;
-      pendingSeek = span.start + frame;
-      flushSeek(true);
-      startForward();
-    }
-    function stopAtEnd() {
-      if (!clip || video.paused || rewindDue() || time() < end()) return;
-      stopPlayback();
-      video.currentTime = Math.max(start(), end() - 0.001);
-      syncOther();
-    }
-    video.addEventListener('timeupdate', () => {
-      stopAtEnd();
-      if (options.mode?.() === 'both') syncOther();
-      draw();
-    });
-    function animate() {
-      loop = null;
-      if (reverse) stepReverse();
-      else {
-        stopAtEnd();
-        if (!reverse) {
-          if (video.paused) return;
-          if (options.mode?.() === 'both') syncOther();
-          draw();
+
+    /* Choosing what is edited */
+
+    function prepare(current) {
+      clearTimeout(preparing);
+      const turn = ++preparations, stale = () => turn !== preparations;
+      window.api.stopPreparingClips?.();
+      // Passing quickly over several plays should not start work on each of them.
+      preparing = setTimeout(async () => {
+        /** Both cameras of a play, the one on screen first, then its snap. False once another play is wanted instead. */
+        const ready = async (of, ahead) => {
+          for (const camera of of.len > T.MAX_SECONDS ? [] : [angle, other()]) {
+            const quick = await window.api.prepareClip(request(of, camera), ahead);
+            if (stale()) return false;
+            if (quick && of === clip) player.useQuick(camera, quick);
+          }
+          await findSnap(of);
+          return !stale();
+        };
+        try {
+          const next = options.next?.(current);
+          if (await ready(current, false) && next) await ready(next, true);
+        } catch {
+          // The film itself still plays; only the head start is missing.
+          if (!stale() && current.snapFound === undefined) { unsearched.add(current); syncSnap(); }
         }
+      }, 250);
+    }
+    /** Looks for the snap in the film once per play, unless it is already marked. */
+    async function findSnap(of, wanted = false) {
+      if (of.snapFound === undefined && of.len <= T.MAX_SECONDS) {
+        const found = await window.api.findSnap(['sideline', 'endzone'].map(camera => request(of, camera)), wanted);
+        if (found === undefined) return null; // It was stopped before there was an answer.
+        of.snapFound = found;
+        if (of === clip) syncSnap();
       }
-      if (reverse || !video.paused) loop = requestAnimationFrame(animate);
+      return of.snapFound ?? null;
     }
-    function startLoop() {
-      if (loop !== null) cancelAnimationFrame(loop);
-      animate();
+    function setCamera(name) {
+      if (!clip || name === angle) return;
+      angle = name;
+      picker.stop();
+      reviewing = null;
+      player.view({ camera: angle });
+      syncIdentity();
+      syncControls();
+      draw();
     }
-    function startForward() {
-      syncOther();
-      return Promise.all([video.play(), ...(options.mode?.() === 'both' ? [otherVideo.play()] : [])])
-        .then(() => { $('play').textContent = 'Pause preview'; startLoop(); })
-        .catch(error => { stopPlayback(); status(`Preview failed: ${error.message}`, true); });
-    }
-    $('play').addEventListener('click', () => {
-      if (!clip) return;
-      if (!video.paused || reverse) { stopPlayback(); return; }
-      flushSeek(true);
-      // Scrubbing to the end parks one millisecond short of it, so anywhere in the last frame counts as the end.
-      if (time() < start() || time() >= end() - 1.5 / clip.fps) video.currentTime = start();
-      rewinds = activeRewinds();
-      consumed = new Set(rewinds.filter(value => value.span.turn < time() - base() - 0.5 / clip.fps).map(value => value.source));
-      startForward();
-    });
-    $('time').addEventListener('input', () => seek(Number($('time').value)));
-    $('mark-play-snap').addEventListener('click', () => {
-      if (!frameReady()) {
-        status('Wait for the selected frame to finish loading before marking the snap.', true);
-        return;
+    function syncIdentity() {
+      playerChoices = options.players(clip);
+      $('player').replaceChildren(new Option('Not set', ''));
+      for (const p of playerChoices) $('player').add(new Option(`${p.number ? `#${p.number} ` : ''}${p.name || p.id}${p.team ? ` · ${p.team}` : ''}`, p.id));
+      const value = track();
+      if (value?.id && !playerChoices.some(p => p.id === value.id)) {
+        playerChoices = [...playerChoices, { id: value.id, name: value.name }];
+        $('player').add(new Option(value.name || value.id, value.id));
       }
-      stopPlayback();
-      return savePlaySnap(time() - base());
-    });
-    $('clear-play-snap').addEventListener('click', () => savePlaySnap(null));
+      $('player').value = value?.id || '';
+    }
+    function select(next, keepPlace = false) {
+      const same = !!next && next === clip, at = same && keepPlace ? player.position : next?.trim || 0;
+      // A field being typed in belongs to the play it was opened for, so it has to finish before that changes.
+      const typing = document.activeElement;
+      if (!same && typing && $('controls').contains(typing)) typing.blur();
+      picker.stop();
+      reviewing = null;
+      if (next && edited.has(saveKey(next))) next.highlights = edited.get(saveKey(next));
+      if (!same) { canvas.hidden = true; viewports = null; say(''); }
+      clip = next;
+      photoRevision++;
+      $('editor').hidden = !clip;
+      if (!clip) { player.open(null); clearTimeout(preparing); preparations++; syncTimeline(); syncJobs(); return; }
+      const mode = options.mode();
+      if (['sideline', 'endzone'].includes(mode)) angle = mode;
+      if (same) { player.view({ camera: angle, paired: mode === 'both' }); player.seek(at); }
+      else {
+        player.open(clip, { camera: angle, paired: mode === 'both', at });
+        $('time').max = clip.len;
+        $('time').step = 1 / clip.fps;
+        syncRuler();
+        prepare(clip);
+      }
+      syncTimeline();
+      syncIdentity();
+      syncJobs();
+      syncControls();
+      draw();
+      loadPhoto();
+    }
+
+    /* Events */
+
+    $('play').addEventListener('click', () => { if (clip) return player.toggle(); });
+    $('time').addEventListener('input', () => player.seek(Number($('time').value)));
+    for (const boundary of ['start', 'end']) $('trim-' + boundary).addEventListener('input', () => trimTo(boundary, Number($('trim-' + boundary).value)));
+    $('back').addEventListener('click', () => { if (clip) player.step(-1); });
+    $('forward').addEventListener('click', () => { if (clip) player.step(1); });
+    $('jump-back').addEventListener('click', () => { if (clip) player.step(-options.jump()); });
+    $('jump-forward').addEventListener('click', () => { if (clip) player.step(options.jump()); });
+    for (const id of ['pick', 'pick-first', 'fix', 'review-no']) $(id).addEventListener('click', togglePicking);
+    for (const button of $('angles').querySelectorAll('button')) button.addEventListener('click', () => setCamera(button.dataset.angle));
+    $('cancel').addEventListener('click', cancelTracking);
+    $('undo-pick').addEventListener('click', undoPick);
+    $('clear-track').addEventListener('click', removeTrack);
+    $('next-check').addEventListener('click', nextCheck);
+    $('review-yes').addEventListener('click', confirmCheck);
+    $('mark-play-snap').addEventListener('click', markSnap);
+    $('clear-play-snap').addEventListener('click', () => saveSnap(null));
     $('go-play-snap').addEventListener('click', () => {
       const value = clip && options.getSnap?.(clip);
-      if (value) seek(value.time);
+      if (value) player.seek(value.time);
     });
-    for (const boundary of ['start', 'end']) $('trim-' + boundary).addEventListener('input', () => {
-      if (!clip || options.isExporting?.()) return;
-      const frame = 1 / clip.fps;
-      const value = Number($('trim-' + boundary).value);
-      if (!Number.isFinite(value)) return;
-      const snapped = value >= clip.len - frame / 2 ? clip.len : Math.round(value * clip.fps) / clip.fps;
-      if (boundary === 'start') {
-        clip.trim = Math.max(0, Math.min(snapped, clip.len - (clip.trimEnd ?? 0) - frame));
-      } else {
-        const endTime = Math.min(clip.len, Math.max(snapped, clip.trim + Math.min(frame, clip.len - clip.trim)));
-        clip.trimEnd = clip.len - endTime;
-      }
-      clip.trimEdited = true;
-      syncTrimHandles();
-      syncControls();
-      seek(boundary === 'start' ? clip.trim : Math.max(clip.trim, clip.len - (clip.trimEnd ?? 0) - 0.001));
-      options.onTrim?.(clip);
+    window.api.onTrackingProgress((fraction) => {
+      if (!running) return;
+      running.progress = Math.max(0, Math.min(1, fraction));
+      showProgress();
     });
-    $('back').addEventListener('click', () => { if (clip) seek((pendingSeek ?? time() - base()) - 1 / clip.fps); });
-    $('forward').addEventListener('click', () => { if (clip) seek((pendingSeek ?? time() - base()) + 1 / clip.fps); });
-    $('review-stop').addEventListener('click', () => {
-      const last = track()?.points.findLast(p => p.t >= start() && p.t < end());
-      if (!last) return;
-      seek(last.t - base());
-      status('This is the last tracked frame. Step forward to a clear view and click the same player to resume background tracking. Earlier tracked positions are kept.');
-    });
-    canvas.addEventListener('click', event => {
-      if (!clip || options.isClean() || video.readyState < 2 || $('tool').value === 'overlay') return;
-      if (!frameReady()) {
-        status('Wait for the selected video frame to finish loading before placing a player.', true);
-        return;
-      }
-      if (!requireRetained()) return;
-      stopPlayback();
-      const bounds = canvas.getBoundingClientRect();
-      const viewport = viewports?.[angle];
-      if (!viewport) return;
-      const x = (event.clientX - bounds.left) / bounds.width * canvas.width;
-      const y = (event.clientY - bounds.top) / bounds.height * canvas.height;
-      const p = { x: (x - viewport.x) / viewport.w, y: (y - viewport.y) / viewport.h };
-      if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) {
-        status('Click inside the selected preview camera, not the other angle or output padding.', true);
-        return;
-      }
-      if ($('tool').value === 'offense') {
-        if (offense.length >= 11) { status('At most 11 offensive targets. Clear the markers to start again.', true); return; }
-        if (offenseTime !== null && Math.abs(offenseTime - time()) > 0.06) offense = [];
-        offenseTime = time();
-        offense.push(p);
-        syncControls();
-      } else {
-        const value = ensureTrack();
-        value.points = value.points.filter(point => point.t < time() - 0.001);
-        value.points.push({ ...p, t: time() });
-        suggestion = null;
-        syncControls();
-        persist();
-        draw();
-        return startTracking();
-      }
-      draw();
-    });
-    $('clear-offense').addEventListener('click', () => { offense = []; offenseTime = null; syncControls(); draw(); });
-    $('enabled').addEventListener('change', () => {
-      if ($('enabled').checked) ensureTrack();
-      else if (clip.highlights) {
-        cancelForCurrentTrack();
-        delete clip.highlights[angle];
-      }
-      syncControls(); persist(); draw();
-    });
-    for (const [id, field, read] of [
+    for (const [id, field, read, live] of [
       ['mode', 'mode', element => element.value],
-      ['radius', 'radius', element => Number(element.value) / 100],
+      ['radius', 'radius', element => Number(element.value) / 100, true],
       ['name', 'name', element => element.value],
       ['show-name', 'showName', element => element.checked],
       ['show-photo', 'showPhoto', element => element.checked],
-    ]) $(id).addEventListener('change', () => {
-      ensureTrack()[field] = read($(id));
-      Object.assign(track(), T.defaults(track()));
-      syncControls(); persist(); draw();
-      if (id === 'show-photo') loadPhoto();
-    });
+    ]) {
+      const apply = () => {
+        const value = ensureTrack();
+        value[field] = read($(id));
+        Object.assign(value, T.defaults(value));
+        const marked = options.getSnap?.(clip);
+        if (value.mode === 'presnap' && value.snap === null && marked?.confirmed) value.snap = base() + marked.time;
+      };
+      if (live) $(id).addEventListener('input', () => { apply(); draw(); });
+      $(id).addEventListener('change', () => {
+        apply();
+        syncControls(); persist(); draw();
+        if (id === 'show-photo') loadPhoto();
+      });
+    }
     $('player').addEventListener('change', () => {
-      const player = playerChoices.find(p => p.id === $('player').value);
-      const value = ensureTrack();
-      value.id = player?.id || null;
-      value.name = player?.name || '';
+      const chosen = playerChoices.find(p => p.id === $('player').value), value = ensureTrack();
+      value.id = chosen?.id || null;
+      value.name = chosen?.name || '';
       syncControls(); persist(); loadPhoto(); draw();
     });
-    function setSnap(value) {
-      if (options.saveSnap) return savePlaySnap(value === null ? null : value - base(), true);
-      ensureTrack().snap = value;
-      syncControls(); persist(); draw();
-    }
-    $('snap').addEventListener('change', () => {
-      const value = $('snap').valueAsNumber;
-      if ($('snap').value === '') setSnap(null);
-      else if (Number.isFinite(value) && value >= 0 && value <= end() - start()) setSnap(start() + value);
-      else { syncControls(); status('Snap must be inside this retained clip.', true); }
-    });
-    $('set-snap').addEventListener('click', () => { if (requireRetained()) setSnap(time()); });
-    $('accept-snap').addEventListener('click', () => {
-      if (!suggestion) return;
-      if (suggestion.time >= start() && suggestion.time <= end()) setSnap(suggestion.time);
-      else status('Suggested snap is outside this retained clip. Set the snap manually.', true);
-    });
-    $('clear-track').addEventListener('click', () => {
-      cancelForCurrentTrack();
-      if (clip.highlights) delete clip.highlights[angle];
-      suggestion = null;
-      syncControls(); persist(); draw();
-    });
     $('defaults').addEventListener('click', async () => {
-      try { await options.saveDefaults(T.defaults(track() || options.defaults())); status('Highlight display defaults saved. Existing clips are unchanged.'); }
-      catch (error) { status(`Defaults could not be saved: ${error.message}`, true); }
+      try { await options.saveDefaults(T.defaults(track() || options.defaults())); say('New players will look like this.'); }
+      catch (error) { say(`Could not save this look: ${error.message}`, true); }
     });
     $('theme').addEventListener('change', () => {
       const value = ensureTrack(), selected = $('theme').value;
@@ -581,21 +763,17 @@
       if (themeSaving) return;
       const selected = $('theme').value;
       const name = $('theme-name').value.trim();
-      if (!remove && (!name || name.length > 60)) { status('Enter a theme name (1-60 characters).', true); return; }
+      if (!remove && (!name || name.length > 60)) { say('Give the theme a name first.', true); return; }
       if (remove && !selected.startsWith('saved-')) return;
       themeSaving = true; syncThemeControls();
       try {
         await options.saveTheme({ name, theme: A22.overlay.theme(T.appearance(track() || options.defaults(), options.appearance())), remove: remove ? Number(selected.slice(6)) : null });
-        status(remove ? 'Saved theme deleted. Current player colors are unchanged.' : `Theme "${name}" saved for player and play-information overlays.`);
-      } catch (error) { status(`Could not save player theme: ${error.message}`, true); }
+        say(remove ? 'Theme deleted. Colors in use are unchanged.' : `Saved “${name}” for players and info cards.`);
+      } catch (error) { say(`Could not save the theme: ${error.message}`, true); }
       finally { themeSaving = false; syncThemeControls(); }
     }
     $('theme-save').addEventListener('click', () => saveTheme(false));
     $('theme-delete').addEventListener('click', () => saveTheme(true));
-    $('tool').addEventListener('change', () => {
-      canvas.dataset.tool = $('tool').value;
-      if ($('tool').value !== 'overlay') options.openPlayer?.();
-    });
     async function loadPhoto() {
       const token = ++photoRevision;
       const ids = [...new Set(Object.values(clip?.highlights || {}).filter(value => value.showPhoto && value.id && !photos.has(value.id)).map(value => value.id))];
@@ -603,7 +781,7 @@
       try {
         for (const result of await window.api.getHeadshots(ids)) {
           if (token !== photoRevision) return;
-          if (!result?.dataUrl) { status(`Headshot unavailable: ${result?.warning || 'No headshot available for this player.'} Name and circle remain available.`, true); continue; }
+          if (!result?.dataUrl) { say(`No headshot: ${result?.warning || 'none is available for this player.'}`, true); continue; }
           const image = new Image();
           image.src = result.dataUrl;
           await image.decode();
@@ -612,133 +790,70 @@
         }
         draw();
       } catch (error) {
-        if (token === photoRevision) status(`Headshot unavailable: ${error.message}. Name and circle remain available.`, true);
+        if (token === photoRevision) say(`No headshot: ${error.message}`, true);
       }
-    }
-    function showProgress(fraction) {
-      const progress = Math.max(0, Math.min(1, fraction));
-      $('progress').value = progress;
-      $('progress-label').textContent = `Tracking ${job.angle === 'sideline' ? 'sideline' : 'end zone'}${job.clip.playNumber ? `, play ${job.clip.playNumber}` : ''}: ${Math.round(progress * 100)}%. You can keep previewing or editing.`;
-    }
-    async function cancelRunning() {
-      if (!running) return;
-      try { await window.api.cancelTracking(); }
-      catch (error) { status(`Could not cancel tracking: ${error.message}. The next track will wait for the current analysis to finish.`, true); }
-    }
-    function cancelTracking() {
-      job = null;
-      setBusy(false);
-      status('Tracking cancelled. Earlier positions and the placed marker are kept.');
-      syncControls(); draw();
-      return cancelRunning();
-    }
-    function cancelForCurrentTrack() {
-      if (job?.value === track()) void cancelTracking();
-    }
-    function startTracking() {
-      if (!requireRetained()) return;
-      const value = track();
-      const seed = value && T.position(value.points, time());
-      if (!seed) { status('Click the player on the current frame before tracking.', true); return; }
-      if (options.isClean()) return;
-      const requestedStart = time(), requestedClip = clip, requestedAngle = angle;
-      const requestedEnd = end(), retainedStart = start();
-      const seeds = [{ x: seed.x, y: seed.y }, ...(offenseTime !== null && Math.abs(offenseTime - time()) < 0.06 ? offense : [])];
-      const next = job = { clip: requestedClip, angle: requestedAngle, value };
-      setBusy(true); showProgress(0); syncControls(); draw();
-      status('Tracking in the background. Click again to replace the pending track.');
-      const cancellation = cancelRunning();
-      // Wait for the old worker to release its slot; skip superseded queued placements.
-      analysisQueue = analysisQueue.then(async () => {
-        await cancellation;
-        if (job !== next) return;
-        running = next;
-        try {
-          const result = await window.api.trackPlayer({ file: requestedClip.file, start: requestedStart, len: Math.min(T.MAX_SECONDS, requestedEnd - requestedStart), seeds });
-          if (job !== next || requestedClip.highlights?.[requestedAngle] !== value) return;
-          const points = value.points.filter(p => p.t < requestedStart - 0.001).concat(result.points);
-          if (points.length > T.MAX_POINTS) throw new Error('Track exceeds the 60-second position limit. Start a shorter highlight.');
-          value.points = points;
-          const visible = () => clip?.highlights?.[angle] === value;
-          if (visible()) { suggestion = result.suggestion; syncControls(); draw(); }
-          await persist(requestedClip);
-          if (job !== next) return;
-          if (saveErrors.has(saveKey(requestedClip))) throw new Error(`Annotations could not be saved: ${saveErrors.get(saveKey(requestedClip)).message}`);
-          const last = result.points.at(-1);
-          const stopped = !last || last.t < Math.min(requestedEnd, requestedStart + T.MAX_SECONDS) - 0.15;
-          if (visible()) status(`${stopped ? 'Tracking stopped early' : 'Tracking finished'}: ${result.points.length} positions${last ? `, through ${(last.t - retainedStart).toFixed(2)}s of ${(requestedEnd - retainedStart).toFixed(2)}s` : ''}. ${result.warnings.join(' ')}${requestedEnd - requestedStart > T.MAX_SECONDS ? ' Analysis is capped at 60 seconds; remaining footage is not highlighted.' : ''} ${stopped ? 'Use Go to last tracked frame, then click the player to continue.' : 'Play preview to review the track before exporting.'}`, stopped);
-        } catch (error) {
-          if (job === next) status(`Tracking stopped: ${error.message}`, true);
-        } finally {
-          running = null;
-          if (job === next) { job = null; setBusy(false); syncControls(); draw(); }
-        }
-      });
-      return analysisQueue;
-    }
-    $('run').addEventListener('click', startTracking);
-    $('cancel').addEventListener('click', cancelTracking);
-    window.api.onTrackingProgress(fraction => { if (job && running === job) showProgress(fraction); });
-    $('angle').addEventListener('change', () => select(clip, true));
-
-    function select(next, preserveTime = false) {
-      const relative = clip && next === clip && preserveTime ? Math.max(0, pendingSeek ?? time() - base()) : next?.trim || 0;
-      if (seekFrame !== null) cancelAnimationFrame(seekFrame);
-      seekFrame = pendingSeek = null;
-      requestedTime = relative;
-      stopPlayback();
-      if (next && job && saveKey(next) === saveKey(job.clip)) next.highlights = job.clip.highlights;
-      clip = next;
-      angle = $('angle').value;
-      if (options.mode) {
-        const mode = options.mode();
-        const single = ['sideline', 'endzone'].includes(mode);
-        $('angle').disabled = single;
-        if (single) angle = $('angle').value = mode;
-      }
-      canvas.hidden = true;
-      viewports = null;
-      offense = []; offenseTime = null; suggestion = null;
-      photoRevision++;
-      $('editor').hidden = !clip;
-      setBusy(busy);
-      syncTrimHandles();
-      if (!clip) return;
-      $('time').max = clip.len;
-      $('time').step = 1 / clip.fps;
-      updateTime(relative);
-      $('player').replaceChildren(new Option('Custom name / no roster identity', ''));
-      playerChoices = options.players(clip);
-      for (const p of playerChoices) $('player').add(new Option(`${p.team || ''} ${p.number ? '#' + p.number : ''} ${p.name || p.id}`, p.id));
-      if (track()?.id && !playerChoices.some(p => p.id === track().id)) {
-        playerChoices = [...playerChoices, { id: track().id, name: track().name }];
-        $('player').add(new Option(`Saved identity: ${track().name || track().id} (not in available roster)`, track().id));
-      }
-      $('player').value = track()?.id || '';
-      syncControls();
-      if (video.src !== clip.url) video.src = clip.url;
-      else { seek(relative); flushSeek(true); }
-      if (otherVideo.src !== clip.url) otherVideo.src = clip.url;
-      else syncOther();
-      status(busy ? 'Tracking continues in the background. You can preview, edit, or close Share.'
-        : $('tool').value === 'overlay' ? 'Drag play information on the video, or choose a player tool to place / correct a highlight.'
-          : 'Click the player on the film to start background tracking or correct from this frame.');
-      loadPhoto();
     }
 
     return {
-      select,
-      relativeTime: () => clip ? Math.max(0, time() - base()) : 0,
-      ready: frameReady,
-      busy: () => busy,
-      pause: stopPlayback,
-      closeRewind: () => rewindTimeline.close(true),
-      refresh: () => { $('controls').disabled = !clip || options.isClean(); syncTrimHandles(); syncThemeControls(); draw(); },
+      /** Who is followed in the cameras being exported, as { names, checks }. `names` is null when no one is. */
+      followed(of) {
+        const mode = options.mode(), cameras = ['sideline', 'endzone'].filter(camera => !['sideline', 'endzone'].includes(mode) || camera === mode);
+        const tracks = cameras.map(camera => of.highlights?.[camera]).filter(value => value?.points.length > 1);
+        return {
+          names: tracks.length ? [...new Set(tracks.map(value => value.name.split(' ').at(-1)).filter(Boolean))] : null,
+          checks: cameras.reduce((sum, camera) => sum + checks(camera, of).length, 0),
+        };
+      },
+      select, pick: togglePicking, nextCheck, confirmCheck, markSnap, findSnap,
+      /** Starts the clip at the frame on screen, or ends it just after that frame. */
+      trimHere(boundary) {
+        // Playing can stop partway through a frame, which is still the one on screen.
+        if (clip) trimTo(boundary, (Math.floor(player.position * clip.fps + 0.05) + (boundary === 'end' ? 1 : 0)) / clip.fps);
+      },
+      togglePlay: () => $('play').click(),
+      play: () => player.play(),
+      step: frames => { if (clip) player.step(frames); },
+      restart: () => { if (clip) player.seek(clip.trim); },
+      switchCamera: () => { if (!$('angles').hidden) setCamera(other()); },
+      addRewind: () => rewindTimeline.add(),
+      relativeTime: () => clip ? player.position : 0,
+      ready: () => player.ready,
+      busy: () => jobs.size > 0,
+      /** What is on a play edited since launch, which may be newer than what is saved, or undefined. */
+      edited: key => edited.get(key),
+      playing: () => player.playing,
+      picking: () => picker.active,
+      reviewing: () => !!reviewing,
+      pause: () => player.pause(),
+      say,
+      /** Closes whatever is open inside the editor, one thing at a time. Returns false when nothing was. */
+      dismiss() {
+        if (picker.active) { picker.stop(); return true; }
+        if (rewindTimeline.close(true)) return true;
+        if (!reviewing) return false;
+        reviewing = null;
+        syncControls();
+        return true;
+      },
+      /** Leaves the editor. A player still being followed is finished and saved first. */
+      async close() {
+        player.pause();
+        picker.stop();
+        clearTimeout(preparing);
+        preparations++;
+        window.api.stopPreparingClips?.();
+        const closed = clip;
+        await analysisQueue;
+        if (clip !== closed || !options.isClosed()) return;
+        player.unload(); // Windows cannot delete the quick copies while they are open.
+        window.api.releaseClips?.();
+      },
+      refresh() { syncTimeline(); syncControls(); draw(); },
       async export(clips, mode, appearance, centered) {
-        if (busy) throw new Error('Finish or cancel background player tracking before exporting highlights.');
+        if (jobs.size) throw new Error('Wait for the player to be followed, or cancel it, before exporting.');
         await saving;
         const failed = clips.find(value => saveErrors.has(saveKey(value)));
-        if (failed) throw new Error(`Save clip annotations before exporting: ${saveErrors.get(saveKey(failed)).message}`);
+        if (failed) throw new Error(`Player highlights must be saved before exporting: ${saveErrors.get(saveKey(failed)).message}`);
         const ids = [...new Set(clips.flatMap(c => Object.values(c.highlights || {}).filter(t => t.showPhoto && t.id).map(t => t.id)))];
         const images = new Map(), warnings = [];
         if (ids.length) {
@@ -754,8 +869,8 @@
           for (const [angleName, value] of Object.entries(c.highlights || {})) {
             if (['sideline', 'endzone'].includes(mode) && angleName !== mode) continue;
             T.validateTrack(value);
-            if (value.points.length === 0) throw new Error('A highlight is enabled without a player position. Place the player or remove that highlight.');
-            if (value.mode === 'presnap' && value.snap === null) throw new Error('Set or confirm the snap for each pre-snap highlight.');
+            if (value.points.length === 0) throw new Error('A highlight has no player yet. Pick the player or remove that highlight.');
+            if (value.mode === 'presnap' && value.snap === null) throw new Error('Mark the snap for each player shown only until the snap.');
             const geometry = T.geometry(mode === 'both' ? 'both' : angleName, angleName, c.info, centered);
             const image = graphic(value, T.appearance(value, appearance), geometry.w, images.get(value.id));
             highlights[angleName] = { ...value, graphic: {

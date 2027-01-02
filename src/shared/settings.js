@@ -25,6 +25,13 @@
     { id: 'linkClip', label: 'Fix: link shown clip to selected play', keys: ['Shift+L'] },
     { id: 'markNoFilm', label: 'Fix: mark selected play as no film', keys: ['Shift+X'] },
     { id: 'clearFix', label: 'Fix: clear correction on selected play', keys: ['Shift+C'] },
+    { id: 'markSnap', label: 'Mark the snap at this frame', keys: ['M'] },
+    { id: 'cutPick', label: 'Cut-up editor: pick the player to follow', keys: ['T'] },
+    { id: 'cutCheck', label: 'Cut-up editor: next place to check', keys: ['C'] },
+    { id: 'cutStart', label: 'Cut-up editor: start the clip at this frame', keys: ['I'] },
+    { id: 'cutEnd', label: 'Cut-up editor: end the clip at this frame', keys: ['O'] },
+    { id: 'cutRewind', label: 'Cut-up editor: add a rewind', keys: ['B'] },
+    { id: 'cutCamera', label: 'Cut-up editor: switch camera', keys: ['A'] },
     { id: 'search', label: 'Search plays', keys: ['/'] },
     { id: 'help', label: 'Show / hide shortcuts', keys: ['?'] },
     { id: 'commandPalette', label: 'Search games and actions', keys: ['Meta+K', 'Ctrl+K'] },
@@ -108,9 +115,11 @@
       if (!Number.isFinite(out[key]) || out[key] < 0) out[key] = DEFAULT_SETTINGS[key];
     }
     out.shortcuts = {};
+    const taken = new Set(ACTIONS.flatMap((a) => Array.isArray(s.shortcuts?.[a.id]) ? s.shortcuts[a.id] : []));
     for (const a of ACTIONS) {
       const v = s.shortcuts && s.shortcuts[a.id];
-      out.shortcuts[a.id] = Array.isArray(v) ? v.slice() : a.keys.slice();
+      // Actions added since these were saved must not take over keys already given to something else.
+      out.shortcuts[a.id] = Array.isArray(v) ? v.slice() : a.keys.filter((key) => !taken.has(key));
     }
     const jf = Math.round(Number(out.jumpFrames));
     out.jumpFrames = jf >= 1 && jf <= 600 ? jf : DEFAULT_SETTINGS.jumpFrames;

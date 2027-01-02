@@ -120,6 +120,18 @@ test('default keymap covers the required actions', () => {
   assert.equal(s.DEFAULT_SETTINGS.jumpFrames, 10);
 });
 
+test('shortcuts added in an update never take a key that is already in use', () => {
+  const saved = { playPause: ['Space', 'T'], search: ['/'], cutCheck: [] };
+  const { shortcuts } = s.mergeSettings({ shortcuts: saved });
+  assert.deepEqual(shortcuts.playPause, ['Space', 'T']);
+  assert.deepEqual(shortcuts.cutPick, [], 'T already plays and pauses');
+  assert.deepEqual(shortcuts.cutStart, ['I'], 'free keys are given out');
+  assert.deepEqual(shortcuts.cutCheck, [], 'a shortcut that was removed stays removed');
+  assert.equal(s.buildKeymap(shortcuts).get('T'), 'playPause');
+  const all = s.ACTIONS.flatMap(action => action.keys);
+  assert.equal(new Set(all).size, all.length, 'no two actions share a default key');
+});
+
 test('mergeSettings validates and fills defaults', () => {
   const m = s.mergeSettings({ jumpFrames: '5', endOfPlay: 'bogus', speeds: [], keyPlays: { runYards: 15 }, shortcuts: { nextPlay: ['J'] } });
   assert.equal(m.jumpFrames, 5);

@@ -194,8 +194,7 @@ test('learned duration is explicit, preserves the start, caps at available film,
   const el = id => r.context.document.getElementById(id);
   const clip = { aStart: 10, bStart: 30, len: 12, fps: 30, trim: 2, trimEnd: 0, trimEdited: true };
   r.S.settings = settings.mergeSettings({ exportDurations: [7, 7.5, 8] });
-  r.S.exportDraft = { clips: [clip] };
-  el('share-preview-play').value = '0';
+  r.S.exportDraft = { clips: [clip], current: 0 };
   r.renderDurationSuggestion();
   assert.equal(clip.trimEnd, 0, 'suggestions never automatically trim');
   assert.match(el('share-duration-status').textContent, /7.50s per camera/);
@@ -1325,40 +1324,127 @@ test('update notes render as text and automatic checks do not interrupt playback
   assert.equal(modal.open, false);
 });
 
-test('playback shortcuts control the export preview without stealing typing, checkbox input or key repeats', () => {
+test('cut-up editor keys edit, play and change plays without taking keys a field needs', () => {
   const r = renderer();
   const el = id => r.context.document.getElementById(id);
   el('settings').hidden = el('command-palette').hidden = true;
   el('share').hidden = el('share-advanced').hidden = el('highlight-editor').hidden = false;
   r.S.keymap = settings.buildKeymap(settings.DEFAULT_SETTINGS.shortcuts);
-  let plays = 0, prevented = 0;
-  el('highlight-play').click = () => plays++;
-  const press = (target, key = ' ', repeat = false) => r.handleKeydown({
-    target, key, repeat, preventDefault() { prevented++; },
-  });
-  press({ tagName: 'INPUT', type: 'range' });
-  press({ tagName: 'BUTTON' }, 'k');
-  assert.equal(plays, 2);
-  press({ tagName: 'BUTTON' }, ' ', true);
-  assert.equal(plays, 2, 'holding Space does not repeatedly toggle playback');
-  assert.equal(prevented, 3, 'Space never activates a focused snap or export button as well');
-  for (const target of [
-    { tagName: 'INPUT', type: 'text' }, { tagName: 'INPUT', type: 'number' },
-    { tagName: 'INPUT', type: 'checkbox' }, { tagName: 'TEXTAREA' },
-    { tagName: 'SELECT' }, { isContentEditable: true },
-  ]) press(target);
-  assert.equal(prevented, 3, 'editing controls retain their native keyboard behavior');
+  r.S.settings = { jumpFrames: 10 };
+  const done = [];
+  Object.assign(r.context, { done });
+  vm.runInContext(`
+    cutup = { move: by => { done.push('play ' + by); return true; }, guideOpen: () => false };
+    highlightEditor = { picking: () => false, reviewing: () => false, step: by => done.push('frame ' + by), pick: () => done.push('pick'),
+      trimHere: at => done.push(at), nextCheck: () => done.push('check'), confirmCheck: () => done.push('yes') };
+  `, r.context);
+  el('highlight-play').click = () => done.push('toggle');
+  let prevented = 0;
+  const press = (target, key = ' ', more = {}) => {
+    done.length = 0;
+    r.handleKeydown({ target: { blur: () => done.push('blur'), ...target }, key, preventDefault() { prevented++; }, ...more });
+    return [...done];
+  };
+  const page = { tagName: 'BODY' }, slider = { tagName: 'INPUT', type: 'range' }, number = { tagName: 'INPUT', type: 'number' };
+  assert.deepEqual(['ArrowDown', 'ArrowUp', 'ArrowRight', 't', 'c', 'i', 'o'].flatMap(key => press(page, key)),
+    ['play 1', 'play -1', 'frame 1', 'pick', 'check', 'start', 'end']);
+  assert.deepEqual(press(page, 'ArrowLeft', { shiftKey: true }), ['frame -10']);
+  assert.deepEqual([press(slider, 'ArrowDown'), press(slider, 'ArrowRight')], [['play 1'], []], 'a slider keeps left and right, but plays always change');
+  assert.deepEqual(press({ ...slider, id: 'highlight-time' }, 'ArrowRight'), ['frame 1']);
+  assert.deepEqual([press(number), press(number, 't')], [['toggle'], ['pick']], 'a number field does not swallow shortcuts');
+  assert.deepEqual(press({ tagName: 'INPUT', type: 'color' }, 't'), ['pick'], 'nor does a color');
+  prevented = 0;
+  for (const [target, key] of [[number, '5'], [number, 'e'], [number, '.'], [number, 'ArrowUp'], [number, 'Backspace'],
+    [{ tagName: 'INPUT', type: 'text' }, 't'], [{ tagName: 'TEXTAREA' }, ' '], [{ tagName: 'SELECT' }, 'ArrowDown'], [{ isContentEditable: true }, 't'],
+    [{ tagName: 'INPUT', type: 'checkbox' }, ' '], [{ tagName: 'INPUT', type: 'color' }, ' ']]) {
+    assert.deepEqual(press(target, key), [], `${target.type || target.tagName} keeps ${key}`);
+  }
+  assert.equal(prevented, 0);
+  assert.deepEqual(press(number, 'Enter'), ['blur'], 'Enter finishes typing');
+  assert.deepEqual(press({ tagName: 'BUTTON' }), ['toggle']);
+  assert.equal(prevented, 1, 'so Space does not press a focused button as well');
+  assert.deepEqual(press({ tagName: 'BUTTON' }, ' ', { repeat: true }), [], 'holding Space does not toggle repeatedly');
+  vm.runInContext('highlightEditor.reviewing = () => true; highlightEditor.picking = () => true;', r.context);
+  assert.deepEqual(press(page, 'Enter'), ['yes']);
+  assert.deepEqual([press({ id: 'highlight-canvas' }, 'ArrowDown'), press({ id: 'highlight-canvas' }, 'Enter')], [[], []], 'the crosshair is aimed with the arrow keys');
   r.S.exporting = true;
-  press({ tagName: 'BUTTON' });
+  assert.deepEqual(press(page), []);
   r.S.exporting = false;
   el('share-advanced').hidden = true;
-  press({ tagName: 'BUTTON' });
-  assert.equal(plays, 2, 'export-in-progress and Quick export never start hidden video');
+  assert.deepEqual(press(page), [], 'Quick export has no film to control');
   el('share-advanced').hidden = false;
   r.S.keymap = new Map([['P', 'playPause']]);
-  press({ tagName: 'BUTTON' });
-  press({ tagName: 'BUTTON' }, 'p');
-  assert.equal(plays, 3, 'custom playback shortcuts work in the preview too');
+  assert.deepEqual([press(page), press(page, 'p')], [[], ['toggle']], 'changed shortcuts work here too');
+});
+
+test('Escape leaves one thing at a time, so it cannot close the editor by surprise', () => {
+  const r = renderer();
+  const el = id => r.context.document.getElementById(id);
+  el('command-palette').hidden = true;
+  el('share').hidden = el('share-advanced').hidden = false;
+  const open = ['guide', 'crosshair'], closed = [];
+  Object.assign(r.context, { open, closed });
+  vm.runInContext(`
+    const close = name => { const at = open.indexOf(name); if (at < 0) return false; open.splice(at, 1); closed.push(name); return true; };
+    cutup = { guideOpen: () => open.includes('guide'), guide: () => close('guide') };
+    highlightEditor = { dismiss: () => close('crosshair') };
+    toggleOverlay = (id, show) => closed.push(id + ' ' + show);
+  `, r.context);
+  const field = { tagName: 'INPUT', type: 'text', blur() { closed.push('field'); r.context.document.activeElement = null; } };
+  r.context.document.activeElement = field;
+  for (let i = 0; i < 4; i++) r.handleKeydown({ target: field, key: 'Escape', preventDefault() {} });
+  assert.deepEqual(closed, ['guide', 'crosshair', 'field', 'share false']);
+  el('share-advanced').hidden = true;
+  r.handleKeydown({ target: field, key: 'Escape', preventDefault() {} });
+  assert.equal(closed.at(-1), 'share false', 'Quick export closes the same way, which also frees the film');
+});
+
+test('trims and rewinds survive closing and reopening the editor, but not different film', () => {
+  const r = renderer();
+  const el = id => r.context.document.getElementById(id);
+  vm.runInContext(`
+    pause = toggleOverlay = renderThemeOptions = renderPositionOptions = updatePositionControls = selectTrimPlay =
+      updateExportOptions = updateThemeControls = updateReportOptions = () => {};
+    globalThis.cut = { openShare, leaveShare, editedClip, clipSeconds, videoSeconds };
+  `, r.context);
+  r.S.settings = { ...settings.DEFAULT_SETTINGS, exportTrim: 0.5 };
+  r.S.sel = { team: 'BAL', gameId: 'game' };
+  el('share-angle').value = 'sideline';
+  r.S.film = { path: '/film.mp4', size: 1, mtimeMs: 2, info: { fps: 30 } };
+  r.S.pairs = Array.from({ length: 5 }, (_, i) => ({ sideline: { start: i * 20, end: i * 20 + 9 }, endzone: { start: i * 20 + 10, end: i * 20 + 19 } }));
+  r.S.selected = new Set([1, 2, 3]);
+  r.S.curPlay = 2;
+  const { openShare, leaveShare, editedClip, clipSeconds } = r.context.cut;
+  openShare('customize');
+  assert.equal(el('share-advanced').hidden, false);
+  assert.equal(r.S.exportDraft.current, 1, 'it opens on the play being watched');
+  const before = editedClip();
+  assert.deepEqual([before.trim, before.trimEnd, before.rewinds.length], [0.5, 0, 0]);
+  Object.assign(before, { trim: 2, trimEnd: 1, trimEdited: true, rewinds: [{ id: 'a', at: 4, seconds: 1, speed: 2, color: 0 }] });
+  const length = clipSeconds(before);
+  assert.ok(Math.abs(length - (before.len - 3 + 1.5)) < 1 / 30, 'a rewind adds its own time and the replay');
+  leaveShare();
+  openShare('customize');
+  assert.notEqual(editedClip(), before);
+  assert.deepEqual([editedClip().trim, editedClip().trimEnd, editedClip().trimEdited, editedClip().rewinds.length], [2, 1, true, 1]);
+  assert.equal(r.S.exportDraft.clips[0].trim, 0.5);
+  leaveShare();
+  r.S.settings.exportTrim = 1;
+  openShare('customize');
+  assert.deepEqual(Array.from(r.S.exportDraft.clips, clip => clip.trim), [1, 2, 1], 'a new default applies to every play that was not changed');
+  el('share-angle').value = 'sideline';
+  const once = r.context.cut.videoSeconds();
+  el('share-angle').value = 'sideline-first';
+  assert.equal(r.context.cut.videoSeconds(), once * 2, 'every play is in the video twice');
+  const newer = { sideline: { points: [1, 2, 3] } };
+  r.context.newer = newer;
+  vm.runInContext("highlightEditor = { edited: () => newer, close() {}, select() {}, pause() {} };", r.context);
+  openShare('quick');
+  assert.equal(editedClip().highlights, newer, 'players changed since the last save are not read from it');
+  leaveShare();
+  r.S.film.size = 999;
+  openShare('customize');
+  assert.deepEqual([editedClip().trim, editedClip().rewinds.length], [1, 0]);
 });
 
 test('film setup occupies the empty viewer and becomes an optional panel after analysis', () => {

@@ -23,6 +23,11 @@
     <symbol id="i-search" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.4 10.4 3.6 3.6"/></symbol>
     <symbol id="i-library" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3" width="12.4" height="10" rx="1.5"/><path d="M5 3v10M11 3v10M1.8 6.3H5M1.8 9.7H5M11 6.3h3.2M11 9.7h3.2"/></symbol>
     <symbol id="i-export" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2M5 4.8 8 2l3 2.8M3 8.5V14h10V8.5"/></symbol>
+    <symbol id="i-target" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="4.6"/><path d="M8 1v4M8 11v4M1 8h4M11 8h4"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.5V2M4 2.5h8.5l-2.2 3 2.2 3H4"/></symbol>
+    <symbol id="i-trim-start" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5H3.3v11H6M7.5 8h6M10.9 5.3 13.6 8l-2.7 2.7"/></symbol>
+    <symbol id="i-trim-end" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5h2.7v11H10M8.5 8h-6M5.1 5.3 2.4 8l2.7 2.7"/></symbol>
+    <symbol id="i-help" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.3"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.3M8 11.6v.1"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></symbol>
   </svg>
   <header id="topbar">
@@ -55,6 +60,7 @@
     <button id="btn-command" class="icon-button" aria-label="Search games and actions" title="Search games and actions"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
     <button id="btn-export" class="with-icon" popovertarget="export-menu" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-export"/></svg><span>Export</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
     <div id="export-menu" class="menu" popover role="menu" aria-label="Export">
+      <button id="btn-cutup" role="menuitem" disabled title="Select a play with linked film to edit a cut-up">Edit cut-up…<span class="menu-keys" data-keys="E"></span></button>
       <button id="btn-share" role="menuitem" disabled title="Select a play with linked film to export a clip">Export clip…<span class="menu-keys" data-keys="Shift+E"></span></button>
       <button id="btn-export-data" role="menuitem" disabled title="Export play statistics and participation without film">Export stats…</button>
     </div>
@@ -373,64 +379,107 @@
 
   <div id="share" class="overlay" hidden>
     <div class="panel" role="dialog" aria-modal="true" aria-labelledby="share-title">
-      <h2 id="share-title">Export clip</h2>
-      <div class="export-modes" role="group" aria-label="Export setup">
-        <button id="export-quick-mode" aria-pressed="true">Quick export</button>
-        <button id="export-customize-mode" aria-pressed="false">Customize</button>
-      </div>
-      <p id="share-summary"></p>
-      <div id="share-setup" class="set-group">
-        <div class="set-row"><div class="set-text"><label for="share-angle">Camera angle</label></div><select id="share-angle">
-        <option value="sideline">Sideline</option>
-        <option value="endzone">End zone</option>
-        <option value="both">Both angles · portrait 9:16</option>
-        <option value="sideline-first">All sideline, then all end zone · landscape</option>
-        <option value="endzone-first">All end zone, then all sideline · landscape</option>
-      </select></div>
-        <div class="set-row"><div class="set-text"><label for="export-preset">Export preset</label></div><select id="export-preset">
-          <option value="custom">Custom</option>
-          <option value="social">Social vertical</option>
-          <option value="coach">Coach cut-up</option>
-          <option value="review">Review packet</option>
-        </select></div>
-      </div>
+      <header class="share-head">
+        <h2 id="share-title">Export clip</h2>
+        <div class="export-modes" role="group" aria-label="Export setup">
+          <button id="export-quick-mode" aria-pressed="true">Quick export</button>
+          <button id="export-customize-mode" aria-pressed="false">Cut-up editor</button>
+        </div>
+        <p id="share-summary"></p>
+        <div id="share-setup" class="set-group">
+          <div class="set-row"><div class="set-text"><label for="share-angle">Camera</label></div><select id="share-angle">
+            <option value="sideline">Sideline</option>
+            <option value="endzone">End zone</option>
+            <option value="both">Both, stacked (vertical)</option>
+            <option value="sideline-first">All sideline, then all end zone</option>
+            <option value="endzone-first">All end zone, then all sideline</option>
+          </select></div>
+          <div class="set-row"><div class="set-text"><label for="export-preset">Preset</label></div><select id="export-preset">
+            <option value="custom">Custom</option>
+            <option value="social">Social vertical</option>
+            <option value="coach">Coach cut-up</option>
+            <option value="review">Review packet</option>
+          </select></div>
+        </div>
+        <button id="cutup-guide-open" class="with-icon" type="button" aria-expanded="false" aria-controls="cutup-guide" data-shortcut="help" title="How the cut-up editor works"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg><span>How it works</span></button>
+      </header>
       <div id="share-advanced" hidden>
-      <div class="row share-play"><label for="share-preview-play">Play to edit</label>
-      <select id="share-preview-play"></select></div>
-      <div class="cutup-workspace">
-        <section id="highlight-editor" class="cutup-preview" aria-label="Live cut-up preview" hidden>
-          <div class="row">
-            <label>Preview camera <select id="highlight-angle"><option value="sideline">Sideline</option><option value="endzone">End zone</option></select></label>
-            <label>Edit on video <select id="highlight-tool"><option value="overlay">Move play information</option><option value="player">Place / correct highlighted player</option><option value="offense">Mark offensive targets for snap suggestion</option></select></label>
-          </div>
-          <div id="highlight-progress-panel" hidden>
-            <label id="highlight-progress-label" for="highlight-progress">Tracking in the background</label>
-            <progress id="highlight-progress" max="1" value="0"></progress>
-            <button id="highlight-cancel" type="button" hidden>Cancel tracking</button>
-          </div>
-          <video id="highlight-video" preload="auto" muted playsinline hidden></video>
-          <video id="highlight-other-video" preload="auto" muted playsinline hidden></video>
-          <canvas id="highlight-canvas" tabindex="0" role="img" aria-label="Live cut-up preview. Move play information or select a player's torso using the Edit on video control." hidden></canvas>
-          <label for="highlight-time">Original clip timeline · red portions removed</label>
-          <div class="row small trim-labels">
-            <label for="highlight-trim-start">Start <output id="highlight-trim-start-label"></output></label>
-            <label for="highlight-trim-end">End <output id="highlight-trim-end-label"></output></label>
-          </div>
-          <div class="trim-handles" role="group" aria-label="Drag clip boundaries; arrow keys adjust one frame">
-            <input id="highlight-trim-start" type="range" min="0" max="1" step="0.1" aria-label="Clip start" />
-            <input id="highlight-trim-end" type="range" min="0" max="1" step="0.1" aria-label="Clip end (exclusive)" />
-          </div>
-          <div id="highlight-rewind-timeline" class="rewind-timeline">
-            <div id="highlight-rewind-markers" class="rewind-markers" role="group" aria-label="Rewinds in this play"></div>
-            <div class="snap-timeline">
-              <input id="highlight-time" type="range" min="0" max="1" value="0" step="0.1" />
-              <span id="highlight-snap-marker" class="snap-marker" aria-hidden="true" hidden></span>
+        <nav class="cutup-clips" aria-label="Plays in this video">
+          <h3>Plays <span id="cutup-total" class="muted"></span></h3>
+          <ol id="cutup-list" role="listbox" aria-label="Plays in this video" tabindex="0"></ol>
+          <p class="cutup-keys"><kbd data-key-for="prevPlay"></kbd><kbd data-key-for="nextPlay"></kbd> move between plays</p>
+        </nav>
+        <section id="highlight-editor" class="cutup-film" aria-label="Play being edited" hidden>
+          <div class="cutup-stage">
+            <video id="highlight-film-sideline" preload="auto" muted playsinline hidden></video>
+            <video id="highlight-quick-sideline" preload="auto" muted playsinline hidden></video>
+            <video id="highlight-film-endzone" preload="auto" muted playsinline hidden></video>
+            <video id="highlight-quick-endzone" preload="auto" muted playsinline hidden></video>
+            <canvas id="highlight-canvas" tabindex="0" role="img" aria-label="Preview of this play" hidden></canvas>
+            <canvas id="highlight-reticle" aria-hidden="true"></canvas>
+            <div class="stage-top">
+              <div id="highlight-angles" class="export-modes" role="group" aria-label="Camera being edited">
+                <button type="button" data-angle="sideline" aria-pressed="true">Sideline</button>
+                <button type="button" data-angle="endzone" aria-pressed="false">End zone</button>
+              </div>
+              <span id="highlight-notice" class="stage-notice" role="status" hidden></span>
             </div>
+            <div id="highlight-review" class="stage-card" role="group" aria-labelledby="highlight-review-title" hidden>
+              <div class="stage-faces" aria-hidden="true">
+                <figure id="highlight-then"><canvas id="highlight-face-then" width="192" height="192"></canvas><figcaption>Picked</figcaption></figure>
+                <figure><canvas id="highlight-face-now" width="192" height="192"></canvas><figcaption>Here</figcaption></figure>
+              </div>
+              <div><strong id="highlight-review-title"></strong><span id="highlight-review-text" class="muted"></span></div>
+              <button id="highlight-review-yes" class="primary" type="button"></button>
+              <button id="highlight-review-no" type="button" class="with-icon"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg><span>Pick them</span></button>
+            </div>
+            <section id="cutup-guide" class="stage-guide" aria-labelledby="cutup-guide-title" hidden>
+              <h3 id="cutup-guide-title">Make a cut-up in four steps</h3>
+              <ol>
+                <li><strong>Trim the play</strong> Drag the two ends of the timeline, or press <kbd data-key-for="cutStart"></kbd> and <kbd data-key-for="cutEnd"></kbd> where it should start and end. <em>Trim every play</em> cuts the wait before the snap from all of them.</li>
+                <li><strong>Follow a player</strong> Press <svg class="icon" aria-hidden="true"><use href="#i-target"/></svg> <em>Pick player</em> or <kbd data-key-for="cutPick"></kbd>, then click them. Once is enough: they are followed to both ends of the play.</li>
+                <li><strong>Check the amber marks</strong> They show where the player was hard to follow. <kbd data-key-for="cutCheck"></kbd> jumps to each one. If the circle is on someone else, click the right player. Then play it once: not every mistake is marked.</li>
+                <li><strong>Go to the next play</strong> <kbd data-key-for="nextPlay"></kbd> and <kbd data-key-for="prevPlay"></kbd> move between plays. Everything you do is kept. Export when you are happy.</li>
+              </ol>
+              <table id="cutup-guide-keys"></table>
+              <div class="actions"><span class="muted small">Open this again with <kbd data-key-for="help"></kbd></span><span class="spacer"></span><button id="cutup-guide-close" class="primary" type="button">Start editing</button></div>
+            </section>
+          </div>
+          <div class="cutup-transport">
+            <div class="transport-main" role="group" aria-label="Playback">
+              <button id="cutup-prev" type="button" data-shortcut="prevPlay" title="Previous play" aria-label="Previous play"><svg class="icon" aria-hidden="true"><use href="#i-previous"/></svg></button>
+              <button id="highlight-jump-back" type="button" data-shortcut="jumpBack" title="Back {N} frames" aria-label="Jump back"><svg class="icon" aria-hidden="true"><use href="#i-jump-back"/></svg></button>
+              <button id="highlight-back" type="button" data-shortcut="frameBack" title="Back 1 frame" aria-label="Back 1 frame"><svg class="icon" aria-hidden="true"><use href="#i-frame-back"/></svg></button>
+              <button id="highlight-play" class="play" type="button" data-shortcut="playPause" title="Play / pause" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg></button>
+              <button id="highlight-forward" type="button" data-shortcut="frameForward" title="Forward 1 frame" aria-label="Forward 1 frame"><svg class="icon" aria-hidden="true"><use href="#i-frame-forward"/></svg></button>
+              <button id="highlight-jump-forward" type="button" data-shortcut="jumpForward" title="Forward {N} frames" aria-label="Jump forward"><svg class="icon" aria-hidden="true"><use href="#i-jump-forward"/></svg></button>
+              <button id="cutup-next" type="button" data-shortcut="nextPlay" title="Next play" aria-label="Next play"><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+            </div>
+            <span id="highlight-time-label" class="mono"></span>
+            <div class="cutup-actions" role="group" aria-label="Edit at the playhead">
+              <button id="highlight-pick" class="pick with-icon" type="button" aria-pressed="false" data-shortcut="cutPick" title="Pick the player to follow"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg><span>Pick player</span><kbd data-key-for="cutPick"></kbd></button>
+              <button id="share-trim-current" class="with-icon" type="button" data-shortcut="cutStart" title="Start the clip at this frame"><svg class="icon" aria-hidden="true"><use href="#i-trim-start"/></svg><span>Start here</span><kbd data-key-for="cutStart"></kbd></button>
+              <button id="share-trim-end-current" class="with-icon" type="button" data-shortcut="cutEnd" title="End the clip at this frame"><svg class="icon" aria-hidden="true"><use href="#i-trim-end"/></svg><span>End here</span><kbd data-key-for="cutEnd"></kbd></button>
+              <button id="highlight-mark-play-snap" class="with-icon" type="button" data-shortcut="markSnap" title="Mark the snap at this frame"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg><span>Snap</span><kbd data-key-for="markSnap"></kbd></button>
+              <button id="highlight-add-rewind" class="with-icon" type="button" data-shortcut="cutRewind" title="Play backward from here, then replay it"><svg class="icon" aria-hidden="true"><use href="#i-jump-back"/></svg><span>Rewind</span><kbd data-key-for="cutRewind"></kbd></button>
+            </div>
+          </div>
+          <div id="highlight-rewind-timeline" class="rewind-timeline cutup-timeline">
+            <div id="highlight-rewind-markers" class="rewind-markers" role="group" aria-label="Rewinds in this play"></div>
+            <div class="timeline-track">
+              <div id="highlight-ruler" class="timeline-ruler" aria-hidden="true"></div>
+              <div class="timeline-bar" aria-hidden="true"></div>
+              <span id="highlight-snap-marker" class="snap-marker" aria-hidden="true" hidden><b>Snap</b></span>
+              <input id="highlight-time" type="range" min="0" max="1" value="0" step="0.1" aria-label="Playhead" />
+              <input id="highlight-trim-start" class="trim start" type="range" min="0" max="1" step="0.1" aria-label="Clip start" title="Drag to trim the start" />
+              <input id="highlight-trim-end" class="trim end" type="range" min="0" max="1" step="0.1" aria-label="Clip end" title="Drag to trim the end" />
+            </div>
+            <div id="highlight-lane" class="player-lane" role="group" aria-label="Where the player is followed" hidden></div>
             <div id="highlight-rewind-lanes" class="rewind-lanes" hidden></div>
             <div id="highlight-rewind-popover" class="rewind-popover" role="dialog" aria-labelledby="highlight-rewind-title" hidden>
               <div class="rewind-fields">
                 <strong id="highlight-rewind-title">Rewind</strong>
-                <label>Length (s) <span id="highlight-rewind-seconds-hint" class="muted"></span>
+                <label><span>Length (s) <span id="highlight-rewind-seconds-hint" class="muted"></span></span>
                   <input id="highlight-rewind-seconds" type="number" min="0.05" max="6" step="0.1" />
                 </label>
                 <label>Speed (×)
@@ -442,161 +491,160 @@
               <p id="highlight-rewind-summary" class="muted small"></p>
             </div>
           </div>
-          <p class="muted small">Drag the start/end handles above the scrub bar. Arrow keys move one frame. End previews the last retained frame.</p>
-          <div class="row snap-tools">
-            <button id="highlight-mark-play-snap" class="mark-snap" type="button">Mark snap here</button>
-            <button id="highlight-go-play-snap" type="button" disabled>Go to snap</button>
-            <button id="highlight-clear-play-snap" type="button" disabled>Clear snap</button>
-            <button id="highlight-add-rewind" type="button" class="with-icon" title="Play backward from the playhead, then replay that footage"><svg class="icon" aria-hidden="true"><use href="#i-jump-back"/></svg><span>Add rewind here</span></button>
+          <div class="cutup-foot">
+            <p id="highlight-hint" class="cutup-hint"></p>
+            <p id="highlight-status" role="status" aria-live="polite"></p>
           </div>
-          <p id="highlight-play-snap-status" class="muted small" role="status" aria-live="polite"></p>
-          <p id="highlight-rewind-status" class="muted small" role="status" aria-live="polite"></p>
-          <div class="row cutup-transport">
-            <button id="highlight-back" type="button" aria-label="Back 1 frame">Back 1 frame</button>
-            <button id="highlight-play" type="button" data-shortcut="playPause" title="Play / pause preview">Play preview</button>
-            <button id="highlight-forward" type="button" aria-label="Forward 1 frame">Forward 1 frame</button>
-            <span id="highlight-time-label" class="mono"></span>
-          </div>
-          <p id="share-preview-status" class="muted small" role="status" aria-live="polite"></p>
-          <p id="share-position-status" class="muted small" role="status"></p>
-          <p id="highlight-preview-state" class="muted small" role="status"></p>
-          <p id="highlight-status" class="small" role="status" aria-live="polite"></p>
         </section>
-        <div class="cutup-tools" tabindex="0" role="region" aria-label="Scrollable clip controls">
-          <fieldset id="share-trimming">
-            <legend>Trim · this play</legend>
-            <div class="grid">
-              <label>Remove from start (seconds)
-                <input id="share-trim" type="number" min="0" step="any" />
-              </label>
-              <label>Remove from end (seconds)
-                <input id="share-trim-end" type="number" min="0" step="any" />
-              </label>
+        <aside class="cutup-tools">
+          <div id="cutup-tabs" role="tablist" aria-label="Cut-up controls">
+            <button id="cutup-tab-trim" role="tab" type="button" aria-selected="true" aria-controls="cutup-trim">Trim</button>
+            <button id="cutup-tab-player" role="tab" type="button" aria-selected="false" aria-controls="cutup-player" tabindex="-1">Player</button>
+            <button id="cutup-tab-card" role="tab" type="button" aria-selected="false" aria-controls="cutup-card" tabindex="-1">Info card</button>
+            <button id="cutup-tab-output" role="tab" type="button" aria-selected="false" aria-controls="cutup-output" tabindex="-1">Output</button>
+          </div>
+          <div id="cutup-trim" class="cutup-pane" role="tabpanel" aria-labelledby="cutup-tab-trim">
+            <fieldset id="share-trimming">
+              <h3>This play</h3>
+              <div class="set-group">
+                <div class="set-row"><div class="set-text">Clip length</div><output id="cutup-length" class="cutup-length"></output></div>
+                <div class="set-row"><div class="set-text"><label for="share-trim">Cut from the start</label></div><div class="set-control"><input id="share-trim" type="number" min="0" step="any" /><span class="set-unit">s</span></div></div>
+                <div class="set-row"><div class="set-text"><label for="share-trim-end">Cut from the end</label></div><div class="set-control"><input id="share-trim-end" type="number" min="0" step="any" /><span class="set-unit">s</span></div></div>
+                <div class="set-row"><div class="set-text"><small>Trims apply to both cameras.</small></div><button id="cutup-untrim" type="button">Use the whole play</button></div>
+              </div>
+              <h3>Snap</h3>
+              <div class="set-group">
+                <div class="set-row stacked">
+                  <p id="highlight-play-snap-status" role="status" aria-live="polite"></p>
+                  <div class="row"><button id="highlight-go-play-snap" type="button" disabled>Go to snap</button><button id="highlight-clear-play-snap" type="button" disabled>Clear snap</button></div>
+                </div>
+                <div class="set-row"><div class="set-text"><label for="cutup-lead">Start before the snap</label></div><div class="set-control"><input id="cutup-lead" type="number" min="0" max="20" step="0.5" value="2" /><span class="set-unit">s</span></div></div>
+                <div class="set-row stacked">
+                  <div class="row"><button id="cutup-snap-this" type="button">Trim this play</button><button id="cutup-snap-all" type="button">Trim every play</button></div>
+                  <small id="cutup-snap-progress" class="muted" role="status" aria-live="polite">Cuts the wait before the snap. Plays without a clear snap are left alone.</small>
+                </div>
+              </div>
+            </fieldset>
+            <details class="cutup-more">
+              <summary>Suggested length</summary>
+              <div class="set-group">
+                <div class="set-row"><div class="set-text"><label for="share-learn-duration">Learn from my trims</label><small>Stays on this computer</small></div><input id="share-learn-duration" class="switch" type="checkbox" role="switch" /></div>
+                <div class="set-row stacked">
+                  <small id="share-duration-status" class="muted" role="status" aria-live="polite"></small>
+                  <div class="row"><button id="share-duration-apply" type="button" disabled>Use suggestion</button><button id="share-duration-forget" type="button">Forget</button></div>
+                </div>
+              </div>
+            </details>
+          </div>
+          <div id="cutup-player" class="cutup-pane" role="tabpanel" aria-labelledby="cutup-tab-player" hidden>
+            <div id="highlight-off" class="set-group cutup-off" hidden>
+              <div class="set-row"><div class="set-text">Plain film is on<small>The video has no player circles or info card.</small></div><button id="highlight-turn-on" type="button">Turn off</button></div>
             </div>
-            <p class="row">
-              <button id="share-trim-current" type="button">Start clip at current frame</button>
-              <button id="share-trim-end-current" type="button">End clip at current frame</button>
-            </p>
-            <p class="muted small">Applies to both cameras. Red timeline portions are removed; preview playback uses the retained range. Start uses your Settings default; end starts at 0.</p>
-            <p><label><input id="share-learn-duration" type="checkbox" /> Learn duration from my exported trims on this device</label></p>
-            <p id="share-duration-status" class="muted small" role="status" aria-live="polite"></p>
-            <p class="row">
-              <button id="share-duration-apply" type="button" disabled>Use suggested duration</button>
-              <button id="share-duration-forget" type="button">Forget learned durations</button>
-            </p>
-          </fieldset>
-          <details id="highlight-section">
-            <summary>Player highlight · this play / camera</summary>
             <fieldset id="highlight-controls">
-              <legend>Player display</legend>
-              <p><label><input id="highlight-enabled" type="checkbox" /> Highlight this player in this angle</label></p>
-              <div class="grid">
-                <label>Display <select id="highlight-mode"><option value="full">Through the play</option><option value="presnap">Before the snap only</option></select></label>
-                <label>Circle radius (% of film width) <input id="highlight-radius" type="number" min="1.5" max="10" step="0.5" /></label>
+              <div id="highlight-start" class="cutup-start">
+                <button id="highlight-pick-first" class="pick primary with-icon" type="button"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg><span>Pick a player</span></button>
+                <p>Press the crosshair, then click someone on the film. They are followed through the whole play, before and after the frame you click.</p>
+                <p class="muted small">Best on a frame where they stand clear of others. Saved with the play on this computer.</p>
               </div>
-              <label>Player identity <select id="highlight-player"></select></label>
-              <label>Name <input id="highlight-name" maxlength="100" /></label>
-              <div class="row">
-                <label><input id="highlight-show-name" type="checkbox" /> Show name</label>
-                <label><input id="highlight-show-photo" type="checkbox" /> Available headshot</label>
+              <div id="highlight-progress-panel" class="set-group" hidden>
+                <div class="set-row stacked"><label id="highlight-progress-label" for="highlight-progress">Following the player…</label>
+                  <progress id="highlight-progress" max="1" value="0"></progress></div>
+                <div class="set-row"><div class="set-text"><small>You can keep editing meanwhile.</small></div><button id="highlight-cancel" type="button">Cancel</button></div>
               </div>
-              <label>Player theme <select id="highlight-theme"></select></label>
-              <div class="grid">
-                <label>Background <input id="highlight-theme-background" type="color" /></label>
-                <label>Accent <input id="highlight-theme-accent" type="color" /></label>
+              <div id="highlight-result">
+                <div class="set-group">
+                  <div class="set-row stacked"><p id="highlight-coverage" role="status"></p>
+                    <div class="row"><button id="highlight-next-check" type="button" data-shortcut="cutCheck" title="Go to the next place to check"></button><button id="highlight-fix" type="button" class="with-icon"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg><span>Fix here</span></button></div>
+                    <div class="row"><button id="highlight-undo-pick" type="button">Undo last pick</button><button id="highlight-clear-track" type="button">Remove</button></div>
+                  </div>
+                </div>
+                <h3>Label</h3>
+                <div class="set-group">
+                  <div class="set-row stacked"><label for="highlight-player">Who is it?</label><select id="highlight-player"></select></div>
+                  <div class="set-row stacked"><label for="highlight-name">Name on the film</label><input id="highlight-name" maxlength="100" placeholder="No name shown" /></div>
+                  <div class="set-row"><div class="set-text"><label for="highlight-show-name">Show name</label></div><input id="highlight-show-name" class="switch" type="checkbox" role="switch" /></div>
+                  <div class="set-row"><div class="set-text"><label for="highlight-show-photo">Show headshot</label><small>When one is available</small></div><input id="highlight-show-photo" class="switch" type="checkbox" role="switch" /></div>
+                </div>
+                <h3>Circle</h3>
+                <div class="set-group">
+                  <div class="set-row"><div class="set-text"><label for="highlight-mode">Show it</label><small id="highlight-mode-note"></small></div><select id="highlight-mode"><option value="full">The whole play</option><option value="presnap">Until the snap</option></select></div>
+                  <div class="set-row"><div class="set-text"><label for="highlight-radius">Size</label></div><input id="highlight-radius" type="range" min="1.5" max="10" step="0.25" /></div>
+                </div>
+                <details class="cutup-more">
+                  <summary>Colors</summary>
+                  <div class="set-group">
+                    <div class="set-row stacked"><label for="highlight-theme">Theme</label><select id="highlight-theme"></select></div>
+                    <div class="set-row"><div class="set-text"><label for="highlight-theme-background">Background</label></div><input id="highlight-theme-background" type="color" /></div>
+                    <div class="set-row"><div class="set-text"><label for="highlight-theme-accent">Accent</label></div><input id="highlight-theme-accent" type="color" /></div>
+                    <div class="set-row"><div class="set-text"><label for="highlight-opacity-match">Same opacity as the info card</label></div><input id="highlight-opacity-match" class="switch" type="checkbox" role="switch" /></div>
+                    <div class="set-row"><div class="set-text"><label for="highlight-opacity">Opacity</label></div><div class="set-control"><input id="highlight-opacity" type="range" min="0" max="100" step="1" /><output id="highlight-opacity-value"></output></div></div>
+                    <div class="set-row stacked"><label for="highlight-theme-name">Save these colors</label><div class="row"><input id="highlight-theme-name" maxlength="60" placeholder="Theme name" /><button id="highlight-theme-save" type="button">Save</button><button id="highlight-theme-delete" type="button" disabled>Delete</button></div></div>
+                  </div>
+                </details>
+                <p><button id="highlight-defaults" type="button">Use this look for new players</button></p>
               </div>
-              <label><input id="highlight-opacity-match" type="checkbox" /> Match play-information opacity</label>
-              <label for="highlight-opacity">Background opacity: <output id="highlight-opacity-value"></output></label>
-              <input id="highlight-opacity" type="range" min="0" max="100" step="1" />
-              <p class="row"><input id="highlight-theme-name" maxlength="60" aria-label="Player theme name" placeholder="Theme name" /><button id="highlight-theme-save" type="button">Save / replace theme</button></p>
-              <button id="highlight-theme-delete" type="button" disabled>Delete saved theme</button>
-              <p class="muted small">Team and saved themes are shared with play information. Player colors and opacity can be independent. Text automatically contrasts with the background.</p>
-              <p class="muted small">Choose Place / correct highlighted player above, then click the torso to track locally in the background. Review for drift; clicking again keeps earlier positions and replaces later work. Identity and display edits never run tracking.</p>
-              <p id="highlight-coverage" class="muted small"></p>
-              <div class="row"><button id="highlight-run" type="button">Track from this frame</button><button id="highlight-review-stop" type="button">Go to last tracked frame</button><button id="highlight-clear-track" type="button">Remove this angle's highlight</button></div>
-              <details>
-                <summary>Snap timing and suggestions</summary>
-                <p><span id="highlight-offense-count"></span> <button id="highlight-clear-offense" type="button">Clear offensive markers</button></p>
-                <p class="muted small">Optional snap suggestion: mark at least 3 stationary offensive players on this same frame before tracking. Camera-compensated movement is a heuristic, not verified ball movement. Missing/ambiguous evidence yields no suggestion. Offensive markers are temporary and do not add exported circles.</p>
-                <p id="highlight-suggestion" class="muted small"></p>
-                <button id="highlight-accept-snap" type="button" disabled>Accept suggested snap</button>
-                <p><label>Snap (seconds from trimmed start) <input id="highlight-snap" type="number" min="0" step="0.001" /></label></p>
-                <button id="highlight-set-snap" type="button">Set snap to current frame</button>
-              </details>
-              <p><button id="highlight-defaults" type="button">Make display options default</button></p>
             </fieldset>
-          </details>
-          <p><label><input id="share-clean" type="checkbox" /> Clean export (no overlays)</label></p>
-          <details id="share-play-information" open>
-            <summary>Play information · all plays / cameras</summary>
-            <p><label>Overlay duration (seconds from each trimmed start)
-                <input id="share-overlay-seconds" type="number" min="0" step="any" />
-            </label></p>
-            <p id="share-overlay-description" class="muted">Applies to play information in every angle and play. Zero hides the information card, not player highlights.<br>Original portrait layout keeps its lower panel when the card ends.<br>Cards include the primary player's headshot when available.</p>
-            <fieldset id="share-theming">
-              <legend>Overlay theme</legend>
-              <label for="share-theme">Team or saved theme</label>
-              <select id="share-theme"></select>
-              <div class="grid">
-                <label>Background <input id="share-theme-background" type="color" /></label>
-                <label>Accent <input id="share-theme-accent" type="color" /></label>
-              </div>
-              <p><label for="share-opacity">Background opacity: <output id="share-opacity-value" for="share-opacity"></output></label>
-                <input id="share-opacity" type="range" min="0" max="100" step="1" /></p>
-              <p class="muted small">Text stays opaque, automatically contrasts with the background, and has an outline for legibility over turf. Low opacity reduces panel contrast. Preview changes below.</p>
-              <p class="row"><input id="share-theme-name" type="text" maxlength="60" aria-label="Custom theme name" placeholder="Custom theme name" /><button id="share-theme-save">Save / replace theme</button></p>
-              <div class="row"><button id="share-theme-delete" disabled>Delete saved theme</button><button id="share-theme-default">Make theme / opacity default</button></div>
-              <p id="share-theme-status" class="muted small" role="status" aria-live="polite"></p>
-            </fieldset>
+          </div>
+          <div id="cutup-card" class="cutup-pane" role="tabpanel" aria-labelledby="cutup-tab-card" hidden>
+            <h3>Info card</h3>
+            <div class="set-group">
+              <div class="set-row"><div class="set-text"><label for="share-overlay-seconds">Show for</label><small id="share-overlay-description">From the start of each clip. 0 hides it.</small></div><div class="set-control"><input id="share-overlay-seconds" type="number" min="0" step="any" /><span class="set-unit">s</span></div></div>
+            </div>
+            <div class="row"><p id="share-position-status" class="set-note" role="status"></p><button id="share-position-show" type="button" hidden>Show it</button></div>
             <fieldset id="share-positioning">
-              <legend>Overlay position</legend>
-              <label for="share-position">Location</label>
-              <select id="share-position"></select>
-              <p class="muted small">Applies to every play and angle. Corner presets and custom locations use a compact card; the original portrait layout keeps its lower panel.</p>
-              <div class="grid">
-                <label>Horizontal position (%)
-                  <input id="share-position-x" type="range" min="0" max="100" step="0.1" />
-                </label>
-                <label>Vertical position (%)
-                  <input id="share-position-y" type="range" min="0" max="100" step="0.1" />
-                </label>
+              <h3>Position</h3>
+              <div class="set-group">
+                <div class="set-row stacked"><label for="share-position">Location</label><select id="share-position"></select><small class="muted">Or drag the card on the film. Applies to every play.</small></div>
+                <div class="set-row"><div class="set-text"><label for="share-position-x">Across</label></div><input id="share-position-x" type="range" min="0" max="100" step="0.1" /></div>
+                <div class="set-row"><div class="set-text"><label for="share-position-y">Down</label></div><input id="share-position-y" type="range" min="0" max="100" step="0.1" /></div>
+                <div class="set-row stacked"><label for="share-location-name">Save this position</label><div class="row"><input id="share-location-name" type="text" maxlength="60" placeholder="Position name" /><button id="share-location-save" type="button">Save</button><button id="share-location-delete" type="button" disabled>Delete</button></div>
+                  <button id="share-position-default" type="button">Use for every export</button></div>
               </div>
-              <p class="row"><input id="share-location-name" type="text" maxlength="60" aria-label="Custom location name" placeholder="Custom location name" /><button id="share-location-save">Save / replace location</button></p>
-              <div class="row"><button id="share-location-delete" disabled>Delete saved location</button><button id="share-position-default">Make default</button></div>
-              <p id="share-position-saved" class="muted small" role="status" aria-live="polite"></p>
+              <p id="share-position-saved" class="set-note" role="status" aria-live="polite"></p>
             </fieldset>
-          </details>
-          <p id="share-clean-description" class="muted" hidden>Clean exports omit all added text and graphics. Both-angle clean<br>exports center the stacked footage in the portrait frame.</p>
-          <details id="share-output">
-            <summary>Play breakdown and output</summary>
-            <fieldset>
-              <legend>Play breakdown</legend>
-              <label for="share-report-format">Save alongside the video</label>
-              <select id="share-report-format">
+            <fieldset id="share-theming">
+              <h3>Colors</h3>
+              <div class="set-group">
+                <div class="set-row stacked"><label for="share-theme">Theme</label><select id="share-theme"></select></div>
+                <div class="set-row"><div class="set-text"><label for="share-theme-background">Background</label></div><input id="share-theme-background" type="color" /></div>
+                <div class="set-row"><div class="set-text"><label for="share-theme-accent">Accent</label></div><input id="share-theme-accent" type="color" /></div>
+                <div class="set-row"><div class="set-text"><label for="share-opacity">Opacity</label></div><div class="set-control"><input id="share-opacity" type="range" min="0" max="100" step="1" /><output id="share-opacity-value" for="share-opacity"></output></div></div>
+                <div class="set-row stacked"><label for="share-theme-name">Save these colors</label><div class="row"><input id="share-theme-name" type="text" maxlength="60" placeholder="Theme name" /><button id="share-theme-save" type="button">Save</button><button id="share-theme-delete" type="button" disabled>Delete</button></div>
+                  <button id="share-theme-default" type="button">Use for every export</button></div>
+              </div>
+              <p id="share-theme-status" class="set-note" role="status" aria-live="polite"></p>
+            </fieldset>
+          </div>
+          <div id="cutup-output" class="cutup-pane" role="tabpanel" aria-labelledby="cutup-tab-output" hidden>
+            <h3>Graphics</h3>
+            <div class="set-group">
+              <div class="set-row"><div class="set-text"><label for="share-clean">Plain film</label><small>No info card and no player circles</small></div><input id="share-clean" class="switch" type="checkbox" role="switch" /></div>
+            </div>
+            <h3>Play breakdown</h3>
+            <div class="set-group">
+              <div class="set-row"><div class="set-text"><label for="share-report-format">Save alongside</label><small>One entry per clip, in video order</small></div><select id="share-report-format">
                 <option value="csv">CSV spreadsheet</option>
                 <option value="txt">Plain text</option>
                 <option value="pdf">PDF · team colors</option>
-                <option value="none">No breakdown</option>
-              </select>
-              <p><label><input id="share-report-advanced" type="checkbox" /> Include advanced statistics</label></p>
-              <p id="share-report-fields" class="muted small"></p>
-              <p class="muted small">PDF breakdowns include available player headshots, even with clean video.</p>
-              <p class="muted small">One entry per video clip, in video order (plays repeat for grouped angles).<br>Change defaults and advanced fields in Settings → Export.</p>
-            </fieldset>
-            <p class="muted">MP4 video at normal speed, with audio from the selected angle<br>(sideline audio when exporting both).</p>
-          </details>
+                <option value="none">Nothing</option>
+              </select></div>
+              <div class="set-row"><div class="set-text"><label for="share-report-advanced">Advanced statistics</label><small id="share-report-fields"></small></div><input id="share-report-advanced" class="switch" type="checkbox" role="switch" /></div>
+            </div>
+            <p class="set-note">The video is an MP4 at normal speed with the chosen camera’s sound (the sideline’s when both are stacked). Change defaults in Settings → Export.</p>
+          </div>
+        </aside>
+      </div>
+      <footer class="share-foot">
+        <p id="share-status" role="status" aria-live="polite"></p>
+        <progress id="share-progress" max="1" value="0" hidden></progress>
+        <div class="actions">
+          <button id="share-reveal" hidden>Show in folder</button>
+          <span class="spacer"></span>
+          <button id="share-close">Close</button>
+          <button id="share-cancel" hidden>Cancel export</button>
+          <button id="share-export" class="primary">Export…</button>
         </div>
-      </div>
-      </div>
-      <p id="share-status" role="status" aria-live="polite"></p>
-      <progress id="share-progress" max="1" value="0" hidden></progress>
-      <div class="actions">
-        <button id="share-reveal" hidden>Show in folder</button>
-        <span class="spacer"></span>
-        <button id="share-close">Close</button>
-        <button id="share-cancel" hidden>Cancel export</button>
-        <button id="share-export" class="primary">Export…</button>
-      </div>
+      </footer>
     </div>
   </div>
 
@@ -974,8 +1022,11 @@
   <script src="../shared/analysis-ai.js"></script>
   <script src="analysis-lab.js"></script>
   <script src="cloud-ai-settings.js"></script>
+  <script src="clip-player.js"></script>
+  <script src="player-picker.js"></script>
   <script src="player-rewinds.js"></script>
   <script src="player-highlights.js"></script>
+  <script src="cutup-workspace.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

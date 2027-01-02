@@ -8,6 +8,8 @@
   const RATE = 10;
   const MAX_SECONDS = 60;
   const MAX_POINTS = MAX_SECONDS * RATE + 2;
+  const MAX_ANCHORS = 24;
+  const GAP = 0.151; // Positions further apart than this were not seen in between.
   const DEFAULTS = { mode: 'full', radius: 0.035, showName: true, showPhoto: true };
 
   function defaults(value = {}) {
@@ -42,7 +44,32 @@
           point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) throw new Error('Invalid highlight track points.');
       previous = point.t;
     }
+    const inFilm = value => value && Number.isFinite(value.t) && value.t >= 0;
+    if (track.anchors !== undefined && (!Array.isArray(track.anchors) || track.anchors.length > MAX_ANCHORS ||
+        !track.anchors.every(anchor => inFilm(anchor) && [anchor.x, anchor.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)))) {
+      throw new Error('Invalid picked positions.');
+    }
+    if (track.checks !== undefined && (!Array.isArray(track.checks) || track.checks.length > MAX_POINTS || !track.checks.every(inFilm))) {
+      throw new Error('Invalid places to check.');
+    }
     return track;
+  }
+
+  /** Where the player was picked by hand. Tracks saved before picks were recorded began with one. */
+  function anchorsOf(track) {
+    return track?.anchors || (track?.points.length ? [track.points[0]] : []);
+  }
+
+  /** The stretches between `from` and `to` in which the player's position is known: [{ from, to }]. */
+  function stretches(points, from = -Infinity, to = Infinity) {
+    const found = [];
+    for (const { t } of points) {
+      if (t < from || t > to) continue;
+      const last = found.at(-1);
+      if (last && t - last.to <= GAP) last.to = t;
+      else found.push({ from: t, to: t });
+    }
+    return found;
   }
 
   function position(points, time) {
@@ -51,7 +78,7 @@
     if (i < 0) return points[points.length - 1];
     if (i === 0) return null;
     const a = points[i - 1], b = points[i];
-    if (b.t - a.t > 0.151) return time - a.t <= 0.051 ? a : null;
+    if (b.t - a.t > GAP) return time - a.t <= 0.051 ? a : null;
     const fraction = (time - a.t) / (b.t - a.t);
     return { x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction };
   }
@@ -106,64 +133,9 @@
 
   function snapLabel(value) {
     if (!value) return 'No in-range estimate yet. Mark snaps to learn timing (at least 3 plays).';
+    if (value.found) return `Snap seen in the film at ${value.time.toFixed(2)}s. Mark it to confirm or correct it.`;
     return value.confirmed ? `Snap: ${value.time.toFixed(2)}s (confirmed)`
       : `Expected snap: ${value.time.toFixed(2)}s (local timing estimate; ${value.count} examples, typical variation ${value.spread.toFixed(2)}s). Not video detection.`;
-  }
-
-  function cameraShift(previous, next, width, height, players) {
-    const samples = [];
-    for (let y = 16; y < height - 16; y += 12) for (let x = 16; x < width - 16; x += 12) {
-      if (players.some(p => Math.hypot(p.x - x, p.y - y) < 22)) continue;
-      const index = y * width + x;
-      const gradient = Math.abs(previous[index] - previous[index - 2]) + Math.abs(previous[index] - previous[index - width * 2]);
-      if (gradient >= 18) samples.push({ index, value: previous[index] });
-    }
-    if (samples.length < 24) return null;
-    const candidates = [];
-    // Field markings can be individually ambiguous. Register them together, capping
-    // per-pixel error so unmarked moving players do not dominate the camera estimate.
-    for (let dy = -12; dy <= 12; dy++) for (let dx = -12; dx <= 12; dx++) {
-      const offset = dy * width + dx;
-      let total = 0;
-      for (const sample of samples) total += Math.min(40, Math.abs(next[sample.index + offset] - sample.value));
-      candidates.push({ x: dx, y: dy, score: total / samples.length });
-    }
-    candidates.sort((a, b) => a.score - b.score);
-    const best = candidates[0];
-    const rival = candidates.find(p => Math.hypot(p.x - best.x, p.y - best.y) > 2);
-    if (best.score > 12 || !rival || rival.score - best.score < 0.5) return null;
-    return { x: best.x, y: best.y };
-  }
-
-  function patchMotion(previous, next, width, height, point, shift) {
-    const x = Math.round(point.x), y = Math.round(point.y);
-    const nx = Math.round(point.x + shift.x), ny = Math.round(point.y + shift.y);
-    if (Math.min(x, nx) < 4 || Math.max(x, nx) >= width - 4 ||
-        Math.min(y, ny) < 6 || Math.max(y, ny) >= height - 6) return null;
-    const differences = [];
-    for (let dy = -6; dy <= 6; dy += 2) for (let dx = -4; dx <= 4; dx += 2) {
-      differences.push(next[(ny + dy) * width + nx + dx] - previous[(y + dy) * width + x + dx]);
-    }
-    const brightness = median(differences);
-    return differences.reduce((sum, d) => sum + Math.abs(d - brightness), 0) / differences.length;
-  }
-
-  function suggestSnap(samples, count) {
-    if (count < 3) return null;
-    // Require a settled baseline and sustained, coordinated movement, not a single motion player.
-    let settled = 0;
-    for (let i = 0; i < samples.length - 1; i++) {
-      const sample = samples[i], next = samples[i + 1];
-      if (!sample.camera || sample.speeds.length !== count || !sample.speeds.every(Number.isFinite)) { settled = 0; continue; }
-      const fraction = sample.speeds.filter(v => v >= 1.2).length / count;
-      if (fraction <= 0.2) { settled++; continue; }
-      if (settled >= 4 && fraction >= 0.6 && next.camera && next.speeds.length === count && next.speeds.every(Number.isFinite) &&
-          next.speeds.filter(v => v >= 1.2).length / count >= 0.6) {
-        return { time: sample.t - 1 / RATE, confidence: fraction >= 0.8 ? 'higher' : 'moderate', players: count };
-      }
-      settled = 0;
-    }
-    return null;
   }
 
   function geometry(mode, angle, info, centered) {
@@ -182,11 +154,11 @@
     const result = [];
     for (let i = 0; i < track.points.length; i++) {
       const a = track.points[i], b = track.points[i + 1];
-      const stop = b && b.t - a.t <= 0.151 ? b.t : a.t + 0.05;
-      if (a.t < end && stop > start) result.push({ a, b: b && b.t - a.t <= 0.151 ? b : a, from: Math.max(start, a.t) - start, to: Math.min(end, stop) - start });
+      const joined = b && b.t - a.t <= GAP, stop = joined ? b.t : a.t + 0.05;
+      if (a.t < end && stop > start) result.push({ a, b: joined ? b : a, from: Math.max(start, a.t) - start, to: Math.min(end, stop) - start });
     }
     return result;
   }
 
-  return { RATE, MAX_SECONDS, MAX_POINTS, DEFAULTS, defaults, validateTrack, position, visible, appearance, snapSamples, recordSnap, expectedSnap, snapLabel, cameraShift, patchMotion, suggestSnap, geometry, intervals };
+  return { RATE, MAX_SECONDS, MAX_POINTS, MAX_ANCHORS, DEFAULTS, defaults, validateTrack, anchorsOf, stretches, position, visible, appearance, snapSamples, recordSnap, expectedSnap, snapLabel, geometry, intervals };
 });

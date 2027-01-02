@@ -14,11 +14,7 @@
     const locked = () => !clip() || !!options.locked();
     const ratio = seconds => Math.max(0, Math.min(1, seconds / clip().len));
 
-    let statusClip = null;
-    function status(message, error = false) {
-      $('rewind-status').textContent = message;
-      $('rewind-status').classList.toggle('error', error);
-    }
+    const status = options.say;
     function entries() {
       const c = clip();
       return (c?.rewinds || []).map((rewind, index) => ({
@@ -63,7 +59,6 @@
       return lane;
     }
     function sync() {
-      if (clip() !== statusClip) { statusClip = clip(); status(''); }
       const c = clip(), list = entries();
       host.hidden = !c;
       $('add-rewind').disabled = locked();
@@ -89,9 +84,9 @@
       $('rewind-summary').textContent = describe(entry);
       $('rewind-seconds-hint').textContent = `· up to ${fixed(Math.max(0, room))}`;
       $('rewind-seconds').title = `Up to ${fixed(Math.max(0, room))}s: ${R.MAX_SECONDS}s at most, or back to the start of the play.`;
-      const width = host.clientWidth || 0, popoverWidth = Math.min(440, width);
-      const center = 7 + (width - 14) * ratio(effective ? R.span({ ...effective }, c.fps).turn : rewind.at);
-      const left = Math.max(0, Math.min(width - popoverWidth, center - popoverWidth / 2));
+      const inset = markers.offsetLeft || 0, width = markers.clientWidth || 0, popoverWidth = Math.min(440, width);
+      const center = inset + 7 + (width - 14) * ratio(effective ? R.span({ ...effective }, c.fps).turn : rewind.at);
+      const left = Math.max(inset, Math.min(inset + width - popoverWidth, center - popoverWidth / 2));
       popover.style.left = `${left}px`;
       popover.style.setProperty('--pointer', `${center - left}px`);
     }
@@ -118,19 +113,19 @@
     function add() {
       const c = clip();
       if (!c || options.locked()) return;
-      if (!options.ready()) { status('Wait for the selected frame to finish loading before adding a rewind.', true); return; }
+      if (!options.ready()) { status('One moment, this frame is still loading.', true); return; }
       options.pause();
       // The frame on screen is the last one shown before the video rewinds.
       const frame = Math.floor(options.playhead() * c.fps + 0.05);
       if (frame < Math.round(c.trim * c.fps) || (frame + 1) / c.fps > c.len - (c.trimEnd ?? 0) + 1e-6) {
-        status('Move the playhead inside the retained (blue) part of the play before adding a rewind.', true);
+        status('Move the playhead inside the part you are keeping first.', true);
         return;
       }
       try {
         c.rewinds ||= [];
         const rewind = R.create(c.rewinds, (frame + 1) / c.fps, c.trim, c.fps);
         c.rewinds.push(rewind);
-        status(`Rewind ${rewind.color + 1} added. Adjust its length or speed in the editor, or delete it.`);
+        status(`Rewind ${rewind.color + 1} added.`);
         open(rewind.id);
         changed();
       } catch (error) {
@@ -186,6 +181,6 @@
     });
     $('add-rewind').addEventListener('click', add);
 
-    return { sync, close, add, status, open: id => open(id) };
+    return { sync, close, add };
   };
 })();
