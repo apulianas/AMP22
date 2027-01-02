@@ -45,9 +45,8 @@ async function exerciseWorkflows({ app, win }) {
     }
     const preview = await js(`JSON.stringify({
       mode: positionFrames?.mode,
-      primary: {ready: $('highlight-video').readyState, time: $('highlight-video').currentTime, seeking: $('highlight-video').seeking},
-      other: {ready: $('highlight-other-video').readyState, time: $('highlight-other-video').currentTime, seeking: $('highlight-other-video').seeking},
-      status: $('highlight-status').textContent
+      film: ['film-sideline', 'quick-sideline', 'film-endzone', 'quick-endzone'].map(id => $('highlight-' + id)).map(v => [v.readyState, v.currentTime, v.seeking, v.paused]),
+      status: $('highlight-status').textContent, share: $('share-status').textContent
     })`);
     throw new Error(`Timed out: ${source}; preview: ${preview}`);
   };
@@ -221,95 +220,99 @@ async function exerciseWorkflows({ app, win }) {
   assert.deepEqual(saved.playReport, { format: 'pdf', includeAdvanced: true, fields: ['airYards', 'motion', 'coverage'] });
   assert.equal(saved.exportTrim, 0.25);
   assert.equal(saved.overlaySeconds, 1.75);
-  await js(`S.selected = new Set([2, 0, 1]); updateSelection(); $('btn-share').click(); setExportMode('customize'); $('share-clean').checked = true;`);
+  await js(`S.selected = new Set([2, 0, 1]); updateSelection(); $('btn-cutup').click();`);
   assert.equal(await js(`$('share-trim').value`), '0.25');
   assert.equal(await js(`$('share-overlay-seconds').value`), '1.75');
-  await until(`!$('highlight-canvas').hidden && positionFrames !== null`);
-  assert.equal(await js(`$('highlight-video').paused &&
+  const press = (keyCode, modifiers = []) => {
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    if (keyCode.length === 1) win.webContents.sendInputEvent({ type: 'char', keyCode, modifiers });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  };
+  assert.equal(await js(`$('cutup-guide').hidden`), false, 'the editor explains itself the first time');
+  press('Escape');
+  await until(`$('cutup-guide').hidden`);
+  assert.equal(await js(`$('share').hidden`), false);
+  assert.equal(await js(`S.exportDraft.current`), await js(`S.curPlay`), 'it opens on the play being watched');
+  await js(`document.querySelector('#cutup-list li').click()`);
+  await until(`highlightEditor.ready() && positionFrames !== null`);
+  assert.equal(await js(`!highlightEditor.playing() &&
     Math.abs(Number($('highlight-time').value) - S.exportDraft.clips[0].trim) <= 0.5 / S.exportDraft.clips[0].fps + 0.000001`),
     true, 'the initial preview playhead is at the retained start without pressing Play');
   await js(`$('highlight-mark-play-snap').focus()`);
   space();
-  await until(`!$('highlight-video').paused`);
-  assert.equal(await js('S.playing'), false, 'Space in the preview does not start Film Room behind the dialog');
+  await until(`highlightEditor.relativeTime() > S.exportDraft.clips[0].trim + 0.3`);
+  assert.equal(await js('S.playing'), false, 'Space in the editor does not start Film Room behind it');
   space();
-  await until(`$('highlight-video').paused`);
-  await js(`$('highlight-time').value = S.exportDraft.clips[0].trim; $('highlight-time').dispatchEvent(new Event('input'))`);
+  await until(`!highlightEditor.playing()`);
+  assert.equal(await js(`S.exportDraft.clips[0].snapMark`), null, 'nor does it press the button that has the focus');
+  press('Right');
+  const stepped = await js(`highlightEditor.relativeTime()`);
+  press('Left');
+  await until(`highlightEditor.ready() && Math.abs(${stepped} - highlightEditor.relativeTime() - 1 / S.exportDraft.clips[0].fps) < 0.0001`);
+  press('Down');
+  await until(`S.exportDraft.current === 1 && highlightEditor.ready()`);
+  assert.equal(await js(`document.querySelector('#cutup-list [aria-selected="true"]').dataset.index`), '1');
+  press('Up');
+  await until(`S.exportDraft.current === 0 && highlightEditor.ready()`);
+  await js(`$('share-clean').checked = true; $('share-clean').dispatchEvent(new Event('change'))`);
+  press('T');
+  assert.equal(await js(`highlightEditor.picking()`), false, 'plain film has no players to pick');
+  assert.equal(await js(`!$('cutup-player').hidden && !$('highlight-off').hidden`), true, 'and says how to change that');
+  await js(`$('cutup-tab-trim').click(); $('highlight-time').value = S.exportDraft.clips[0].trim; $('highlight-time').dispatchEvent(new Event('input'))`);
   await until(`highlightEditor.ready()`);
-  assert.equal(await js(`document.querySelectorAll('#share canvas').length`), 1, 'all editing uses one video canvas');
-  assert.equal(await js(`$('highlight-section').open`), false, 'player controls do not have to be open to preview');
-  assert.equal(await js(`(() => {
-    const preview = $('highlight-editor').getBoundingClientRect(), button = $('highlight-play').getBoundingClientRect();
-    const tools = document.querySelector('.cutup-tools');
-    tools.scrollTop = 100;
-    return button.top >= preview.top && button.bottom <= preview.bottom &&
-      $('highlight-canvas').getBoundingClientRect().top >= preview.top && tools.scrollTop > 0;
-  })()`), true, 'editing tools scroll independently while video playback controls stay visible');
-  assert.equal(await js(`(() => {
-    const tools = document.querySelector('.cutup-tools'), style = getComputedStyle(tools);
-    return style.backgroundColor !== getComputedStyle($('highlight-editor')).backgroundColor &&
-      style.borderTopWidth === '0px' && style.paddingTop === '0px' && style.overflowY === 'auto' &&
-      !document.querySelector('.cutup-tools-heading') &&
-      tools.tabIndex === 0;
-  })()`), true, 'scrollable controls have a distinct surface without extra header or frame spacing');
-  assert.equal(await js(`(() => {
-    const tools = document.querySelector('.cutup-tools');
-    const actions = document.querySelector('#share .actions');
-    return Math.abs(tools.getBoundingClientRect().bottom - actions.getBoundingClientRect().top) <= 1 &&
-      getComputedStyle(tools).borderRadius === getComputedStyle($('share-close')).borderRadius;
-  })()`), true, 'controls reach the action divider and use the button corner radius');
-  await js(`document.querySelector('.cutup-tools').scrollTop = document.querySelector('.cutup-tools').scrollHeight;
-    $('share-output').querySelector('summary').click();`);
-  await until(`$('share-output').open && (() => {
-    const tools = document.querySelector('.cutup-tools');
-    return tools.scrollHeight - tools.clientHeight - tools.scrollTop <= 1;
-  })()`);
-  assert.equal(await js(`$('share-output').getBoundingClientRect().bottom <= document.querySelector('.cutup-tools').getBoundingClientRect().bottom + 1`),
-    true, 'expanding output scrolls its newly revealed content into view');
-  await js(`document.querySelector('.cutup-tools').scrollTop = 0; $('share-output').open = false;`);
-  await until(`!$('share-output').open && document.querySelector('.cutup-tools').scrollTop === 0`);
+  const fits = `(() => {
+    const inside = (child, parent) => child.top >= parent.top - 1 && child.bottom <= parent.bottom + 1 && child.left >= parent.left - 1 && child.right <= parent.right + 1;
+    const box = selector => document.querySelector(selector).getBoundingClientRect(), panel = box('#share .panel');
+    return ['#highlight-canvas', '#highlight-pick', '#highlight-add-rewind', '#highlight-play', '.timeline-track', '#highlight-hint', '#cutup-list', '#cutup-tabs', '#share-export']
+      .filter(selector => !inside(box(selector), panel)).concat(document.querySelector('.cutup-pane:not([hidden])').scrollWidth > document.querySelector('.cutup-pane:not([hidden])').clientWidth ? 'pane' : []);
+  })()`;
+  const desktopBounds = win.getBounds(), minimumSize = win.getMinimumSize();
+  try {
+    for (const [width, height] of [[1680, 980], minimumSize]) {
+      win.setSize(width, height);
+      await until(`innerWidth === ${width}`);
+      for (const tab of ['trim', 'player', 'card', 'output']) {
+        await js(`$('cutup-tab-${tab}').click()`);
+        assert.deepEqual(await js(fits), [], `${tab} at ${width}x${height}`);
+      }
+      assert.ok(await js(`$('highlight-canvas').getBoundingClientRect().width / innerWidth`) > 0.45, 'the film has most of the room');
+    }
+    win.setMinimumSize(480, 480);
+    win.setSize(800, 800);
+    await until(`innerWidth === 800`);
+    await js(`$('cutup-tab-output').click(); $('share-report-advanced').scrollIntoView({block: 'nearest'})`);
+    assert.equal(await js(`(() => {
+      const control = $('share-report-advanced').getBoundingClientRect(), foot = document.querySelector('.share-foot').getBoundingClientRect();
+      return control.top > 0 && control.bottom <= foot.top + 1 && foot.bottom <= innerHeight + 1;
+    })()`), true, 'with little room everything can still be scrolled to');
+  } finally {
+    win.setMinimumSize(...minimumSize);
+    win.setBounds(desktopBounds);
+  }
   assert.equal(await js(`getComputedStyle($('share-status')).display`), 'none', 'an empty status does not reserve footer space');
   await js(`$('share-status').textContent = 'Export notice';`);
   assert.notEqual(await js(`getComputedStyle($('share-status')).display`), 'none', 'nonempty export notices remain visible');
   await js(`$('share-status').textContent = '';`);
-  const desktopBounds = win.getBounds(), minimumSize = win.getMinimumSize();
-  try {
-    win.setMinimumSize(480, 480);
-    win.setSize(800, 800);
-    await until(`getComputedStyle(document.querySelector('.cutup-tools')).overflowY === 'visible'`);
-    await js(`$('share-output').querySelector('summary').click();`);
-    await until(`$('share-output').open && (() => {
-      const panel = document.querySelector('#share .panel');
-      return panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 1;
-    })()`);
-    assert.equal(await js(`$('share-output').getBoundingClientRect().bottom <= document.querySelector('#share .panel').getBoundingClientRect().bottom + 1`),
-      true, 'output expansion scrolls the whole dialog in the narrow layout');
-    await js(`$('share-output').open = false;`);
-  } finally {
-    win.setBounds(desktopBounds);
-    win.setMinimumSize(...minimumSize);
-  }
-  await until(`getComputedStyle(document.querySelector('.cutup-tools')).overflowY === 'auto'`);
   for (const mode of ['endzone', 'both', 'sideline-first', 'endzone-first', 'sideline']) {
     await js(`$('share-angle').value = '${mode}'; $('share-angle').dispatchEvent(new Event('change'))`);
-    await until(`positionFrames?.mode === '${mode}' && !$('highlight-video').seeking && !$('highlight-other-video').seeking`);
+    await until(`positionFrames?.mode === '${mode}' && highlightEditor.ready()`);
     assert.deepEqual(await js(`({width: $('highlight-canvas').width, height: $('highlight-canvas').height})`), require('../src/shared/export').dimensions(mode));
-    assert.equal(await js(`$('highlight-angle').disabled`), ['sideline', 'endzone'].includes(mode));
+    assert.equal(await js(`$('highlight-angles').hidden`), ['sideline', 'endzone'].includes(mode), 'the camera can be switched only when both are exported');
   }
   await js(`$('share-trim').value = '0.5'; $('share-trim').dispatchEvent(new Event('input'))`);
-  await until(`!$('highlight-canvas').hidden && !$('highlight-video').seeking`);
+  await until(`highlightEditor.ready()`);
   assert.equal(await js(`S.exportDraft.clips[0].trim`), 0.5);
   assert.ok(Math.abs(await js(`trimmedExportClips()[0].aStart - S.exportDraft.clips[0].aStart`) - 0.5) < 1e-9);
   assert.equal(await js(`$('share-report-format').value`), 'pdf');
   assert.equal(await js(`$('share-report-advanced').checked`), true);
   await js(`$('highlight-time').value = '0.25'; $('highlight-time').dispatchEvent(new Event('input'))`);
-  await until(`!$('highlight-video').seeking`);
+  await until(`highlightEditor.ready()`);
   const trimAtFrame = await js(`Number(highlightEditor.relativeTime().toFixed(6))`);
   await js(`$('share-trim-current').click()`);
-  await until(`!$('highlight-video').seeking`);
-  assert.equal(await js(`S.exportDraft.clips[0].trim`), trimAtFrame, 'trim at the current decoded frame uses original-relative time');
+  await until(`highlightEditor.ready()`);
+  assert.ok(Math.abs(await js(`S.exportDraft.clips[0].trim`) - trimAtFrame) < 0.00001, 'trim at the current decoded frame uses original-relative time');
   await js(`$('share-trim').value = '0.5'; $('share-trim').dispatchEvent(new Event('input'))`);
-  await until(`!$('highlight-video').seeking`);
+  await until(`highlightEditor.ready()`);
 
   await js(`$('share-clean').checked = false; $('share-clean').dispatchEvent(new Event('change'));`);
   await until(`!$('highlight-canvas').hidden && positionHeadshots !== null`);
@@ -318,7 +321,7 @@ async function exerciseWorkflows({ app, win }) {
   const originalLength = await js(`S.exportDraft.clips[0].len`);
   assert.equal(await js(`Number($('highlight-time').max)`), originalLength);
   assert.ok(Math.abs(await js(`trimmedExportClips()[0].len`) - (originalLength - 0.75)) < 1e-9);
-  const trimStop = name => js(`Number($('highlight-time').style.getPropertyValue('${name}').match(/\\* ([\\d.]+)\\)$/)?.[1])`);
+  const trimStop = name => js(`Number($('highlight-rewind-timeline').style.getPropertyValue('${name}'))`);
   assert.ok(await trimStop('--trim-start') > 0);
   assert.ok(await trimStop('--trim-end') < 1);
   for (const mode of ['sideline', 'endzone', 'both', 'sideline-first', 'endzone-first']) {
@@ -328,12 +331,10 @@ async function exerciseWorkflows({ app, win }) {
       await js(`$('highlight-time').value = '${time}'; $('highlight-time').dispatchEvent(new Event('input'));`);
       await until(`highlightEditor.ready() && ${visible ? 'positionBounds !== null' : 'positionBounds === null'}`);
       const timelineTime = await js(`Number($('highlight-time').value)`);
-      const camera = await js(`$('highlight-angle').value`);
-      const start = await js(`S.exportDraft.clips[0].${camera === 'sideline' ? 'aStart' : 'bStart'}`);
-      assert.ok(Math.abs(await js(`$('highlight-video').currentTime`) - start - timelineTime) < 0.001, `${mode}: timeline seeks original source time`);
-      if (mode === 'both') {
-        const otherStart = await js(`S.exportDraft.clips[0].${camera === 'sideline' ? 'bStart' : 'aStart'}`);
-        assert.ok(Math.abs(await js(`$('highlight-other-video').currentTime`) - otherStart - timelineTime) < 0.001);
+      const editing = await js(`document.querySelector('#highlight-angles [aria-pressed="true"]').dataset.angle`);
+      for (const camera of mode === 'both' ? ['sideline', 'endzone'] : [editing]) {
+        await until(`!$('highlight-film-${camera}').seeking && Math.abs($('highlight-film-${camera}').currentTime -
+          S.exportDraft.clips[0].${camera === 'sideline' ? 'aStart' : 'bStart'} - ${timelineTime}) < 0.001`); // The timeline is in the film's own time.
       }
     }
   }
@@ -341,8 +342,9 @@ async function exerciseWorkflows({ app, win }) {
   await until(`highlightEditor.ready()`);
   await js(`$('share-trim-end-current').click()`);
   await until(`highlightEditor.ready()`);
-  assert.ok(Math.abs(await js(`S.exportDraft.clips[0].trimEnd`) - (originalLength - 1)) < 0.000001);
-  assert.ok(Math.abs(await js(`highlightEditor.relativeTime()`) - 1) < 0.001, 'end trim does not reset the cursor');
+  const frame = await js(`1 / S.exportDraft.clips[0].fps`);
+  assert.ok(Math.abs(await js(`S.exportDraft.clips[0].trimEnd`) - (originalLength - 1 - frame)) < 0.000001, 'ending here keeps the frame on screen');
+  assert.ok(Math.abs(await js(`highlightEditor.relativeTime()`) - 1 - frame) < 0.002, 'end trim does not reset the cursor');
   await js(`$('share-trim-end').value = '${originalLength}'; $('share-trim-end').dispatchEvent(new Event('input'));`);
   assert.equal(await js(`$('share-export').disabled`), true);
   assert.match(await js(`$('share-status').textContent`), /together leave some film/);
@@ -352,10 +354,12 @@ async function exerciseWorkflows({ app, win }) {
   assert.equal(await js(`$('share-theme').value`), 'auto');
   assert.deepEqual(await js(`A22.overlay.theme(currentOverlayAppearance())`), require('../src/shared/overlay').teamTheme('BAL'));
   await js(`$('share-overlay-seconds').value = '0.25'; $('share-overlay-seconds').dispatchEvent(new Event('input')); $('highlight-time').value = '0.8'; $('highlight-time').dispatchEvent(new Event('input'))`);
-  await until(`!$('highlight-video').seeking && positionBounds === null`);
-  assert.equal(await js(`$('share-position-status').textContent.includes('hidden at this time')`), true, 'the shared preview respects play-overlay duration');
+  await until(`highlightEditor.ready() && positionBounds === null`);
+  assert.equal(await js(`$('share-position-status').textContent.includes('not on screen at this moment') && !$('share-position-show').hidden`), true, 'the shared preview respects play-overlay duration');
+  await js(`$('share-position-show').click()`);
+  await until(`highlightEditor.ready() && positionBounds !== null`);
   await js(`$('share-overlay-seconds').value = '1.75'; $('share-overlay-seconds').dispatchEvent(new Event('input')); $('highlight-time').value = '0.5'; $('highlight-time').dispatchEvent(new Event('input'))`);
-  await until(`!$('highlight-video').seeking && positionBounds !== null`);
+  await until(`highlightEditor.ready() && positionBounds !== null`);
   await js(`$('share-theme').value = 'team-CIN'; $('share-theme').dispatchEvent(new Event('change'))`);
   assert.deepEqual(await js(`A22.overlay.theme(currentOverlayAppearance())`), require('../src/shared/overlay').teamTheme('CIN'));
   await js(`
@@ -365,12 +369,11 @@ async function exerciseWorkflows({ app, win }) {
     $('share-theme-name').value = '<Custom theme>'; $('share-theme-save').click();
   `);
   await until(`!positionSaving && S.settings.overlayThemes.length === 1`);
-  assert.equal(await js(`(() => {const tools = document.querySelector('.cutup-tools'); return tools.scrollWidth <= tools.clientWidth;})()`), true, 'player controls fit without horizontal clipping');
   assert.equal(await js(`$('share-theme').selectedOptions[0].textContent`), '<Custom theme>');
   assert.equal(await js(`S.settings.overlayTheme`), null, 'named themes do not implicitly replace the default');
   await js(`$('share-theme-default').click()`);
   await until(`!positionSaving && S.settings.overlayOpacity === 0.65`);
-  await js(`$('share-close').click(); $('btn-share').click()`);
+  await js(`$('share-close').click(); $('btn-cutup').click()`);
   await until(`!$('highlight-canvas').hidden`);
   assert.equal(await js(`$('share-opacity-value').textContent`), '65%');
   assert.equal(await js(`currentOverlayAppearance().background`), '#123456');
@@ -397,20 +400,19 @@ async function exerciseWorkflows({ app, win }) {
   await until(`!positionSaving && S.settings.overlayThemes.length === 0`);
   assert.equal(await js(`S.settings.overlayTheme.background`), '#123456', 'deletion does not change defaults');
   await js(`(() => {
-    $('highlight-section').open = true;
+    $('cutup-tab-player').click();
     $('highlight-name').value = 'Fixture player'; $('highlight-name').dispatchEvent(new Event('change'));
     $('highlight-theme-background').value = '#ffffff'; $('highlight-theme-background').dispatchEvent(new Event('input')); $('highlight-theme-background').dispatchEvent(new Event('change'));
     $('highlight-theme-accent').value = '#ff8800'; $('highlight-theme-accent').dispatchEvent(new Event('input')); $('highlight-theme-accent').dispatchEvent(new Event('change'));
     $('highlight-opacity').value = 40; $('highlight-opacity').dispatchEvent(new Event('input')); $('highlight-opacity').dispatchEvent(new Event('change'));
-    S.exportDraft.clips[0].highlights.sideline.points = [{t: $('highlight-video').currentTime, x: 0.5, y: 0.5}];
+    editedClip().highlights.sideline.points = [{t: $('highlight-film-sideline').currentTime, x: 0.5, y: 0.5}];
     $('highlight-theme-name').value = '<Player theme>'; $('highlight-theme-save').click();
   })()`);
   await until(`!positionSaving && S.settings.overlayThemes.length === 1`);
   assert.equal(await js(`$('highlight-theme').selectedOptions[0].textContent`), '<Player theme>');
-  assert.equal(await js(`(() => {const tools = document.querySelector('.cutup-tools'); return tools.scrollWidth <= tools.clientWidth;})()`), true, 'expanded player theme controls fit without horizontal clipping');
   assert.equal(await js(`[...$('share-theme').options].some(o => o.textContent === '<Player theme>')`), true);
   const playerPixels = await js(`(async () => {
-    const result = await highlightEditor.export([S.exportDraft.clips[0]], 'sideline', currentOverlayAppearance(), false);
+    const result = await highlightEditor.export([editedClip()], 'sideline', currentOverlayAppearance(), false);
     const image = new Image(); image.src = result.clips[0].highlights.sideline.graphic.dataUrl; await image.decode();
     const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
     const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
@@ -423,7 +425,7 @@ async function exerciseWorkflows({ app, win }) {
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'settings.json'))).highlightDefaults.theme.background, '#ffffff');
   await js(`$('highlight-theme-delete').click()`);
   await until(`!positionSaving && S.settings.overlayThemes.length === 0`);
-  await js(`$('highlight-clear-track').click(); $('highlight-section').open = false`);
+  await js(`$('highlight-clear-track').click()`);
   await js(`$('share-theme').value = 'auto'; $('share-theme').dispatchEvent(new Event('change')); $('share-theme-default').click()`);
   await until(`!positionSaving && S.settings.overlayTheme === null`);
   for (const mode of ['sideline', 'endzone', 'sideline-first', 'endzone-first', 'both']) {
@@ -461,7 +463,7 @@ async function exerciseWorkflows({ app, win }) {
   const positionSaved = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
   assert.deepEqual(positionSaved.overlayPosition, { preset: 'custom', x: 0.25, y: 0.4 });
   assert.deepEqual(positionSaved.overlayLocations, [{ name: '<Custom>', position: positionSaved.overlayPosition }]);
-  await js(`$('share-close').click(); $('btn-share').click();`);
+  await js(`$('share-close').click(); $('btn-cutup').click(); document.querySelector('#cutup-list li').click();`);
   await until(`!$('highlight-canvas').hidden`);
   assert.deepEqual(await js('sharePosition'), positionSaved.overlayPosition);
   await js(`$('share-position').value = 'saved-0'; $('share-position').dispatchEvent(new Event('change'));`);
@@ -469,7 +471,6 @@ async function exerciseWorkflows({ app, win }) {
   await js(`$('share-location-delete').click()`);
   await until(`!positionSaving && S.settings.overlayLocations.length === 0`);
   assert.deepEqual(await js('S.settings.overlayPosition'), positionSaved.overlayPosition);
-  await js(`$('highlight-canvas').scrollIntoView({block: 'center'})`);
   const drag = await js(`(() => {
     const canvas = $('highlight-canvas'), rect = canvas.getBoundingClientRect(), b = positionBounds;
     return {x: Math.round(rect.left + (b.x + b.width / 2) / canvas.width * rect.width),

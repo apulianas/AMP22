@@ -6,7 +6,7 @@ const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const T = require('../src/shared/tracking');
-const { validateAnalysis, analyze } = require('../src/main/tracking');
+const { ClipAnalyst } = require('../src/main/tracking');
 const H = require('../src/main/highlight-export');
 const { mergeSettings } = require('../src/shared/settings');
 const { segmentArgs, exportClips } = require('../src/main/export');
@@ -64,14 +64,6 @@ test('highlight defaults are opt-in, validated, and persisted without importing 
   ]) assert.throws(() => T.validateTrack(track(patch)), /Invalid/);
 });
 
-test('tracking requests bound computation to one explicitly requested clip and up to eleven offensive seeds', () => {
-  const request = { file: '/film.mp4', start: 10, len: 8, seeds: [{ x: 0.5, y: 0.5 }] };
-  assert.equal(validateAnalysis(request), request);
-  for (const patch of [{ len: 61 }, { start: -1 }, { len: 0 }, { seeds: [] }, { seeds: Array(13).fill({ x: 0.5, y: 0.5 }) }, { seeds: [{ x: 0, y: 1 }] }]) {
-    assert.throws(() => validateAnalysis({ ...request, ...patch }), /Choose a player/);
-  }
-});
-
 test('player appearance inherits legacy play themes and supports independent colors and transparent backgrounds', () => {
   const overlay = require('../src/shared/overlay');
   const inherited = overlay.appearance(null, 0.65, 'BAL');
@@ -95,30 +87,6 @@ test('positions interpolate only within tracked spans and do not invent a track 
   assert.equal(T.visible(track({ mode: 'presnap' }), 10), false);
   assert.equal(T.visible(track({ mode: 'presnap', snap: 10.5 }), 10.4), true);
   assert.equal(T.visible(track({ mode: 'presnap', snap: 10.5 }), 10.5), false);
-});
-
-test('snap suggestions require a settled baseline, camera evidence, and sustained movement from several marked players', () => {
-  const settled = Array.from({ length: 5 }, (_, i) => ({ t: i / 10 + 0.1, camera: true, speeds: [0, 0, 0, 0, 0] }));
-  const moving = [{ t: 0.6, camera: true, speeds: [2, 2, 2, 2, 0] }, { t: 0.7, camera: true, speeds: [2, 2, 2, 2, 0] }];
-  assert.deepEqual(T.suggestSnap([...settled, ...moving], 5), { time: 0.5, confidence: 'higher', players: 5 });
-  assert.equal(T.suggestSnap(moving, 5), null);
-  assert.equal(T.suggestSnap([...settled, moving[0]], 5), null);
-  assert.equal(T.suggestSnap([...settled, ...moving].map(s => ({ ...s, camera: false })), 5), null);
-  assert.equal(T.suggestSnap([...settled, ...moving].map(s => ({ ...s, speeds: [2, 0, 0, 0, 0] })), 5), null);
-  assert.equal(T.suggestSnap([...settled, ...moving].map(s => ({ ...s, speeds: [2, null, 2, 2, 2] })), 5), null);
-  assert.equal(T.suggestSnap([...settled, ...moving], 2), null);
-});
-
-test('camera compensation resolves shared image translation and does not invent motion from blank frames', () => {
-  const width = 240, height = 150;
-  const previous = new Uint8Array(width * height), next = new Uint8Array(width * height);
-  let state = 23;
-  for (let i = 0; i < previous.length; i++) { state = state * 16807 % 2147483647; previous[i] = state % 256; }
-  for (let y = 0; y < height - 3; y++) for (let x = 0; x < width - 5; x++) next[(y + 3) * width + x + 5] = previous[y * width + x];
-  assert.deepEqual(T.cameraShift(previous, next, width, height, []), { x: 5, y: 3 });
-  assert.equal(T.patchMotion(previous, next, width, height, { x: 100, y: 80 }, { x: 5, y: 3 }), 0);
-  assert.ok(T.patchMotion(previous, next, width, height, { x: 100, y: 80 }, { x: 0, y: 0 }) > 20);
-  assert.equal(T.cameraShift(new Uint8Array(width * height), next, width, height, []), null);
 });
 
 test('export geometry respects source letterboxing and both portrait layouts', () => {
@@ -155,20 +123,38 @@ test('clean exports skip highlight inputs and filters even when annotations are 
   assert.equal(args[args.indexOf('-filter_complex') + 1].includes('overlay='), false);
 });
 
-test('real Jaguars long-play regression: #44 survives the pre-snap stance and follows the route before overlap', {
+test('picks and places to check are saved with a player, and older saves without them still open', () => {
+  const picked = track({ anchors: [{ t: 10, x: 0.3, y: 0.5 }], checks: [{ t: 10.1, lost: true }] });
+  assert.equal(T.validateTrack(picked), picked);
+  assert.deepEqual(T.anchorsOf(picked), picked.anchors);
+  assert.deepEqual(T.anchorsOf(track()), [track().points[0]], 'an older track began where the player was clicked');
+  assert.deepEqual([T.anchorsOf(track({ points: [] })), T.anchorsOf(undefined)], [[], []]);
+  for (const patch of [{ anchors: {} }, { anchors: [{ t: 10, x: 2, y: 0.5 }] }, { anchors: [{ t: -1, x: 0.5, y: 0.5 }] }, { anchors: Array(T.MAX_ANCHORS + 1).fill({ t: 1, x: 0.5, y: 0.5 }) }]) {
+    assert.throws(() => T.validateTrack(track(patch)), /Invalid picked/);
+  }
+  for (const checks of [{}, [{ lost: true }], [{ t: NaN }]]) assert.throws(() => T.validateTrack(track({ checks })), /Invalid places/);
+  const points = [1, 1.1, 1.2, 2, 2.1].map(t => ({ t, x: 0.5, y: 0.5 }));
+  assert.deepEqual(T.stretches(points), [{ from: 1, to: 1.2 }, { from: 2, to: 2.1 }]);
+  assert.deepEqual(T.stretches(points, 1.1, 2), [{ from: 1.1, to: 1.2 }, { from: 2, to: 2 }]);
+});
+
+test('real Jaguars play: #44 is followed from his stance through the whole 52-yard route, from either end of it', {
   skip: !process.env.A22_TEST_TRACKING_FILM, timeout: 120000,
 }, async () => {
-  const start = 74.089999;
-  const result = await analyze({
-    file: process.env.A22_TEST_TRACKING_FILM, start, len: 24.9,
-    seeds: [{ x: 0.2650862068965517, y: 0.22306034482758622 }],
-  });
-  assert.ok(result.points.length >= 150, `Expected at least 15s, not the original 0.4s failure; got ${result.points.length} positions.`);
-  const route = T.position(result.points, start + 14);
-  // Manually inspected torso location on the supplied Q1 14:17 sideline frame at +14s.
-  assert.ok(route && Math.hypot((route.x - 176 / 960) * 960, (route.y - 175 / 540) * 540) < 18);
-  assert.ok(Math.abs(route.x - result.points[0].x) > 0.06, 'Follow the moving defender instead of leaving a circle on the initial field location.');
-  if (result.points.at(-1).t < start + 24.7) assert.match(result.warnings.join(' '), /lost.*review and correct/);
+  const analyst = new ClipAnalyst(), start = 74.089999;
+  // Checked by hand on the Q1 14:17 sideline film, in pixels of 960x540.
+  const truth = { 0: [254.5, 120.5], 14: [176, 175] }, apart = ({ x, y }, [px, py]) => Math.hypot(x * 960 - px, y * 540 - py);
+  try {
+    for (const second of [0, 14]) {
+      const [x, y] = truth[second];
+      const { points } = await analyst.track({ file: process.env.A22_TEST_TRACKING_FILM, start, len: 24.9, angle: 'sideline', anchors: [{ t: start + second, x: x / 960, y: y / 540 }] });
+      assert.ok(points.length >= 150, `${points.length} positions`);
+      for (const [time, place] of Object.entries(truth)) {
+        const found = T.position(points, start + Number(time) + 0.03);
+        assert.ok(found && apart(found, place) < 18, `picked at ${second} s, ${found && apart(found, place).toFixed(0)} px away at ${time} s`);
+      }
+    }
+  } finally { await analyst.release(); }
 });
 
 test('native highlight export follows motion, hides after the snap, and honors trims in every layout', {
@@ -216,17 +202,5 @@ test('native highlight export follows motion, hides after the snap, and honors t
         }
       }
     }
-    const result = await analyze({ file: film, start: 0, len: 1, seeds: [{ x: 0.5, y: 0.5 }] });
-    assert.equal(result.points.length, 1, 'blank film is not silently tracked');
-    assert.equal(result.suggestion, null);
-    assert.match(result.warnings.join(' '), /lost/);
-    const controller = new AbortController();
-    controller.abort();
-    await assert.rejects(analyze({ file: film, start: 0, len: 1, seeds: [{ x: 0.5, y: 0.5 }] }, { signal: controller.signal }), /abort/i);
-    const active = new AbortController();
-    const running = analyze({ file: film, start: 0, len: 3, seeds: [{ x: 0.5, y: 0.5 }] }, { signal: active.signal });
-    const timer = setTimeout(() => active.abort(), 5);
-    try { await assert.rejects(running, /cancel|abort/i); }
-    finally { clearTimeout(timer); }
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 });

@@ -21,7 +21,7 @@ const films = require('../shared/films');
 const teams = require('../shared/teams');
 const { registerAnalysisExport } = require('./analysis');
 const { registerAnalyticsAI } = require('./analytics-ai');
-const playerTracking = require('./tracking');
+const { ClipAnalyst } = require('./tracking');
 
 let win = null;
 let data;
@@ -37,7 +37,9 @@ let participationWatchError = '';
 const running = new Map(); // film path -> {controller, promise}
 let exporting = null;
 let lastExportPath = null;
-let headshotPreparation = null;
+const headshotLoads = new Set(); // Controllers of requests being answered or waiting their turn.
+let headshotQueue = Promise.resolve();
+let clipAnalyst = null;
 let trackingJob = null;
 const appIcon = path.join(__dirname, '..', 'renderer', 'assets', 'icon.png');
 const headless = process.env.A22_HEADLESS === '1' && !!process.env.A22_DEV_SCRIPT;
@@ -62,6 +64,7 @@ function installApplicationMenu() {
         action('Open Film…', 'CmdOrCtrl+O', 'open-film'),
         action('Game library…', 'CmdOrCtrl+L', 'game-library'),
         { type: 'separator' },
+        action('Edit cut-up…', 'CmdOrCtrl+E', 'edit-cutup'),
         action('Export clip…', 'CmdOrCtrl+Shift+E', 'export-clip'),
         { type: 'separator' },
         ...(process.platform === 'darwin' ? [] : [{ role: 'quit' }]),
@@ -247,12 +250,16 @@ function registerIpc() {
     if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && /^[a-zA-Z0-9-]{1,32}$/.test(id))) {
       throw new Error('Invalid player IDs');
     }
-    if (headshotPreparation) throw new Error('Player headshots are already loading.');
-    const controller = new AbortController();
-    headshotPreparation = controller;
-    const unique = [...new Set(ids)];
+    const controller = new AbortController(), unique = [...new Set(ids)];
+    headshotLoads.add(controller);
+    // One at a time: the info card and a followed player can ask for theirs together.
+    const before = headshotQueue;
+    let finished;
+    headshotQueue = new Promise(resolve => { finished = resolve; });
     try {
       if (!unique.length) return [];
+      await before;
+      controller.signal.throwIfAborted();
       const directory = await data.loadPlayers({ signal: controller.signal });
       return await media.mapLimit(unique, 4, async (id) => {
         controller.signal.throwIfAborted();
@@ -267,7 +274,8 @@ function registerIpc() {
       if (controller.signal.aborted) throw e;
       return unique.map((id) => ({ id, dataUrl: null, warning: e.message }));
     } finally {
-      headshotPreparation = null;
+      headshotLoads.delete(controller);
+      before.then(finished);
     }
   });
 
@@ -405,19 +413,31 @@ function registerIpc() {
   });
 
   ipcMain.handle('clips:preview', (_e, { file, time }) => media.previewFrame(file, time));
+  // Work is often abandoned on purpose, when someone moves on to another play, so that is not an error.
+  const unlessCancelled = (error) => {
+    if (error.cancelled) return null;
+    throw error;
+  };
+  ipcMain.handle('tracking:prepare', async (_e, clip) => {
+    const preview = await clipAnalyst.prepare(clip).catch(unlessCancelled);
+    return preview && { url: pathToFileURL(preview.path).href, offset: preview.offset };
+  });
+  ipcMain.handle('tracking:snap', (_e, cameras, wanted) => clipAnalyst.snap(cameras, { wanted: wanted === true }).catch(unlessCancelled));
+  ipcMain.handle('tracking:locate', (_e, clip, time, point) => clipAnalyst.locate(clip, time, point).catch(unlessCancelled));
   ipcMain.handle('tracking:analyze', async (event, request) => {
     if (trackingJob) throw new Error('Player tracking is already running. Cancel it before starting another clip.');
-    playerTracking.validateAnalysis(request);
     const controller = new AbortController();
     trackingJob = controller;
     try {
-      return await playerTracking.analyze(request, {
+      return await clipAnalyst.track(request, {
         signal: controller.signal,
         onProgress: fraction => { if (!event.sender.isDestroyed()) event.sender.send('tracking:progress', fraction); },
-      });
+      }).catch(unlessCancelled);
     } finally { trackingJob = null; }
   });
   ipcMain.handle('tracking:cancel', () => { trackingJob?.abort(); });
+  ipcMain.handle('tracking:stop', () => clipAnalyst.stop());
+  ipcMain.handle('tracking:release', () => clipAnalyst.release());
 
   ipcMain.handle('clips:export', async (e, request) => {
     if (exporting) throw new Error('A clip export is already in progress.');
@@ -477,7 +497,7 @@ function registerIpc() {
   });
   ipcMain.handle('clips:cancel', () => {
     if (exporting) exporting.abort();
-    if (headshotPreparation) headshotPreparation.abort();
+    for (const load of headshotLoads) load.abort();
     trackingJob?.abort();
   });
   ipcMain.handle('clips:reveal', () => {
@@ -521,6 +541,8 @@ app.whenReady().then(async () => {
     store: new JsonStore(path.join(ud, 'hardware-test.json'), {}),
     onChange: (status) => { if (win && !win.isDestroyed()) win.webContents.send('hardware-test:changed', status); },
   });
+  clipAnalyst = new ClipAnalyst({ folder: app.getPath('temp') });
+  ClipAnalyst.sweep(app.getPath('temp'));
   registerIpc();
   createWindow();
   if (automaticHardwareTest) {
@@ -544,11 +566,12 @@ app.on('window-all-closed', () => {
   trackingJob?.abort();
   for (const r of running.values()) r.controller.abort();
   if (exporting) exporting.abort();
-  if (headshotPreparation) headshotPreparation.abort();
+  for (const load of headshotLoads) load.abort();
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('before-quit', () => {
   trackingJob?.abort();
+  clipAnalyst?.release();
   hardwareTest?.stop();
   participationWatcher?.close();
   clearTimeout(participationTimer);

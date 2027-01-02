@@ -80,10 +80,11 @@ test('background tracking does not block closing Share or clean exports, but pen
   await r.openSplitFilms();
   r.selectPlay(0, { autoplay: false });
   let paused = 0;
-  r.setHighlightEditor({ busy: () => true, select() {}, refresh() {}, pause: () => { paused++; } });
+  let closed = 0;
+  r.setHighlightEditor({ busy: () => true, select() {}, refresh() {}, close() { closed++; }, pause: () => { paused++; } });
   r.openShare();
   assert.equal(r.element('share-export').disabled, true);
-  assert.match(r.element('share-status').textContent, /tracking is running in the background/);
+  assert.match(r.element('share-status').textContent, /once the player has been followed/);
   assert.equal(r.element('share-close').disabled, false);
   assert.equal(r.element('share-trimming').disabled, false);
   assert.equal(r.element('share-angle').disabled, false);
@@ -93,6 +94,7 @@ test('background tracking does not block closing Share or clean exports, but pen
   r.toggleOverlay('share', false);
   assert.equal(r.element('share').hidden, true);
   assert.ok(paused > 0);
+  assert.equal(closed, 1);
   r.S.exporting = true;
   r.updateExportOptions();
   assert.equal(r.element('share-export').disabled, true, 'actual encoding still blocks another export');
@@ -209,12 +211,10 @@ test('Share starts with remembered decimals, keeps per-play overrides, and block
   const original = r.S.exportDraft.clips[0].aStart;
   r.S.exportDraft.clips[0].trim = 0.125;
   r.S.exportDraft.clips[0].trimEnd = 0.75;
-  r.element('share-preview-play').value = '0';
-  r.selectTrimPlay();
+  r.selectTrimPlay(0);
   assert.equal(r.element('share-trim').value, 0.125);
   assert.equal(r.element('share-trim-end').value, 0.75);
-  r.element('share-preview-play').value = '1';
-  r.selectTrimPlay();
+  r.selectTrimPlay(1);
   assert.equal(r.element('share-trim').value, 1.25);
   const clips = r.trimmedExportClips();
   assert.equal(clips[0].aStart, original + 0.125);
@@ -242,15 +242,14 @@ test('live cut-up preview follows the selected split source and mode without ext
   await r.openSplitFilms();
   r.S.settings.exportTrim = 0.25;
   r.S.selected = new Set([0, 1]);
-  r.element('share-preview-play').value = '0';
   const requests = [];
   let extracted = 0;
   r.api.previewFrame = async () => { extracted++; };
   r.setHighlightEditor({
-    busy: () => false, refresh() {}, pause() {},
+    busy: () => false, playing: () => false, refresh() {}, pause() {},
     select: clip => requests.push({ clip, mode: r.element('share-angle').value }),
   });
-  r.openShare();
+  r.openShare('customize');
   const clip = r.S.exportDraft.clips[0];
   for (const mode of ['sideline', 'endzone', 'both', 'sideline-first', 'endzone-first']) {
     r.element('share-angle').value = mode;
@@ -260,19 +259,16 @@ test('live cut-up preview follows the selected split source and mode without ext
     assert.equal(clip.trim, 0.25, 'changing angles preserves the trim');
   }
 
-  r.element('share-preview-play').value = '1';
-  r.selectTrimPlay();
+  r.selectTrimPlay(1);
   const defenseClip = r.S.exportDraft.clips[1];
   assert.equal(requests.at(-1).clip, defenseClip);
   assert.equal(requests.at(-1).clip.url, 'file:///defense.mp4');
-  r.element('share-preview-play').value = '0';
-  r.selectTrimPlay();
-
+  r.selectTrimPlay(0);
   assert.equal(requests.at(-1).clip, clip);
   clip.trim = clip.len;
   r.queueTrimPreview();
   assert.equal(requests.at(-1).clip, null, 'invalid trims disable the live editor rather than showing a stale clip');
-  assert.match(r.element('share-preview-status').textContent, /Preview unavailable/);
+  assert.match(r.element('share-status').textContent, /Preview unavailable/);
   assert.equal(extracted, 0);
 });
 
