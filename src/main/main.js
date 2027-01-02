@@ -415,11 +415,11 @@ function registerIpc() {
   ipcMain.handle('clips:preview', (_e, { file, time }) => media.previewFrame(file, time));
   // Work is often abandoned on purpose, when someone moves on to another play, so that is not an error.
   const unlessCancelled = (error) => {
-    if (error.cancelled) return null;
+    if (error.cancelled) return undefined;
     throw error;
   };
-  ipcMain.handle('tracking:prepare', async (_e, clip) => {
-    const preview = await clipAnalyst.prepare(clip).catch(unlessCancelled);
+  ipcMain.handle('tracking:prepare', async (_e, clip, ahead) => {
+    const preview = await clipAnalyst.prepare(clip, { ahead: ahead === true }).catch(unlessCancelled);
     return preview && { url: pathToFileURL(preview.path).href, offset: preview.offset };
   });
   ipcMain.handle('tracking:snap', (_e, cameras, wanted) => clipAnalyst.snap(cameras, { wanted: wanted === true }).catch(unlessCancelled));
@@ -498,7 +498,6 @@ function registerIpc() {
   ipcMain.handle('clips:cancel', () => {
     if (exporting) exporting.abort();
     for (const load of headshotLoads) load.abort();
-    trackingJob?.abort();
   });
   ipcMain.handle('clips:reveal', () => {
     if (!lastExportPath) throw new Error('Export a clip before opening its folder.');
@@ -568,10 +567,11 @@ app.on('window-all-closed', () => {
   if (exporting) exporting.abort();
   for (const load of headshotLoads) load.abort();
   if (process.platform !== 'darwin') app.quit();
+  else clipAnalyst?.release();
 });
 app.on('before-quit', () => {
   trackingJob?.abort();
-  clipAnalyst?.release();
+  clipAnalyst?.abandon();
   hardwareTest?.stop();
   participationWatcher?.close();
   clearTimeout(participationTimer);

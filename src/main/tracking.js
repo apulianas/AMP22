@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const tracking = require('../shared/tracking');
 
 const PREVIEWS = 16; // Copies kept: both cameras of eight plays, about 30 MB each.
-const PREFIX = 'amp22-previews-';
+const PREFIX = 'amp22-previews-'; // Followed by the process that made the folder, and something random.
 
 function validateClip(clip) {
   if (!clip || typeof clip.file !== 'string' || !clip.file || ![clip.start, clip.len].every(Number.isFinite) ||
@@ -44,6 +44,7 @@ class ClipAnalyst {
     this.pending = new Map();
     this.previews = new Map();
     this.next = 0;
+    this.copies = 0;
   }
 
   #start() {
@@ -84,24 +85,35 @@ class ClipAnalyst {
     });
   }
 
-  /** Decodes a play ahead of time and makes a copy that can jump to any frame at once: { path, offset }. */
-  async prepare(request) {
+  /**
+   * Decodes a play and makes a copy of it that can jump to any frame at once: { path, offset }. `ahead` is for a play
+   * that may be opened next, whose frames give way to those of the play on screen.
+   */
+  async prepare(request, { ahead = false } = {}) {
     const clip = validateClip(request), key = crypto.createHash('sha1').update(JSON.stringify(Object.values(clip))).digest('hex');
     let preview = this.previews.get(key);
-    if (preview) this.previews.delete(key);
-    else {
-      this.folder ??= fs.mkdtempSync(path.join(this.root, PREFIX));
-      const file = path.join(this.folder, `${key}.mp4`);
-      preview = { file, made: this.#call('prepare', { clip, preview: file, background: true }) };
-      preview.made.catch(() => { if (this.previews.get(key) === preview) this.previews.delete(key); });
+    const discard = file => fs.rm(file, { force: true }, () => { /* Windows keeps files that are still open; `release` removes them later. */ });
+    if (preview) {
+      this.previews.delete(key);
+      // The frames may have been freed since. They are soon needed again if this play is on screen now.
+      if (!ahead) preview.made.then(() => this.#call('prepare', { clip, background: true })).catch(() => { /* Read when they are needed instead. */ });
+    } else {
+      this.folder ??= fs.mkdtempSync(path.join(this.root, `${PREFIX}${process.pid}-`));
+      const file = path.join(this.folder, `${key}-${++this.copies}.mp4`);
+      preview = { file, made: this.#call('prepare', { clip, preview: file, ahead, background: true }) };
+      preview.made.catch(() => {
+        if (this.previews.get(key) === preview) this.previews.delete(key);
+        discard(file);
+      });
     }
     this.previews.set(key, preview);
     for (const [old, { file }] of this.previews) {
       if (this.previews.size <= PREVIEWS) break;
       this.previews.delete(old);
-      fs.rm(file, { force: true }, () => { /* Windows keeps files that are still open; `release` removes them later. */ });
+      discard(file);
     }
     const { origin } = await preview.made;
+    if (ahead) await this.#call('study', { clip, background: true }).catch(() => { /* The snap is looked for again when it is wanted. */ });
     return { path: preview.file, offset: clip.start - origin };
   }
 
@@ -144,15 +156,31 @@ class ClipAnalyst {
     if (folder) await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => { /* `sweep` gets it next time. */ });
   }
 
-  /** Removes previews left behind by a crash. */
-  static sweep(folder = os.tmpdir()) {
-    for (const name of fs.readdirSync(folder)) {
-      if (!name.startsWith(PREFIX)) continue;
-      const old = path.join(folder, name);
-      fs.stat(old, (error, stat) => {
-        if (!error && Date.now() - stat.mtimeMs > 864e5) fs.rm(old, { recursive: true, force: true }, () => {});
-      });
-    }
+  /** `release` for when the app is quitting and cannot wait. Anything still open is left for `sweep`. */
+  abandon() {
+    const { worker, folder } = this;
+    this.released = worker;
+    this.worker = this.folder = null;
+    this.previews.clear();
+    worker?.terminate();
+    if (!folder) return;
+    try { fs.rmSync(folder, { recursive: true, force: true }); } catch { /* Windows keeps files that are still open. */ }
+  }
+
+  /** Removes previews left behind by a crash: those of processes that are gone, and any more than a day old. */
+  static async sweep(folder = os.tmpdir()) {
+    const gone = (pid) => {
+      try { process.kill(pid, 0); return false; }
+      catch (error) { return error.code === 'ESRCH'; }
+    };
+    try {
+      for (const name of await fs.promises.readdir(folder)) {
+        if (!name.startsWith(PREFIX)) continue;
+        const old = path.join(folder, name), pid = Number(/^(\d+)-/.exec(name.slice(PREFIX.length))?.[1]);
+        const { mtimeMs } = await fs.promises.stat(old);
+        if (pid && gone(pid) || Date.now() - mtimeMs > 864e5) await fs.promises.rm(old, { recursive: true, force: true });
+      }
+    } catch { /* A temporary folder that cannot be read or cleaned is no reason not to start. */ }
   }
 }
 

@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('api', {
   cancelAnalysis: (file) => ipcRenderer.invoke('film:cancel', file),
   exportClips: (request) => ipcRenderer.invoke('clips:export', request),
   previewFrame: (file, time) => ipcRenderer.invoke('clips:preview', { file, time }),
-  prepareClip: (clip) => ipcRenderer.invoke('tracking:prepare', clip),
+  prepareClip: (clip, ahead = false) => ipcRenderer.invoke('tracking:prepare', clip, ahead),
   findSnap: (cameras, wanted = false) => ipcRenderer.invoke('tracking:snap', cameras, wanted),
   locatePlayer: (clip, time, point) => ipcRenderer.invoke('tracking:locate', clip, time, point),
   trackPlayer: (request) => ipcRenderer.invoke('tracking:analyze', request),

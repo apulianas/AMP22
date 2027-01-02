@@ -44,6 +44,11 @@
         clearTimeout(settling);
         release();
         if (film.src !== url) film.src = url;
+        this.unload();
+      },
+      /** Lets go of the quick copy, so that its file can be deleted. */
+      unload() {
+        offset = null;
         if (quick.src) { quick.removeAttribute('src'); quick.load(); }
       },
       useQuick(url, from) { offset = from; quick.src = url; },
@@ -168,7 +173,7 @@
       playing = true;
       state();
       const started = forward();
-      loop = requestAnimationFrame(tick);
+      loop ??= requestAnimationFrame(tick);
       return started;
     }
     function rewind(item) {
@@ -206,7 +211,7 @@
       } else advance();
       if (playing) {
         draw();
-        loop = requestAnimationFrame(tick);
+        loop ??= requestAnimationFrame(tick); // Repeating the play has already asked for the next one.
       }
     }
     function advance() {
@@ -242,6 +247,7 @@
         seek(position);
       },
       useQuick(name, { url, offset }) { reels[name].useQuick(url, offset); },
+      unload() { for (const name of cameras) reels[name].unload(); },
       seek, play, pause,
       toggle() { if (playing) { pause(); return Promise.resolve(); } return play(); },
       step(frames) { seek(Math.round((position + frames / clip.fps) * 1e6) / 1e6); },

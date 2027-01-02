@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const camera = require('../src/main/camera-motion');
 const { fieldModel, fieldMask } = require('../src/main/field-model');
 const { ClipFilm, WIDTH, HEIGHT, RATE } = require('../src/main/clip-film');
@@ -203,6 +204,20 @@ test('requests are limited to one camera of one play and picks inside it', () =>
   for (const bad of [{ t: 9, x: 0.5, y: 0.5 }, { t: 19, x: 0.5, y: 0.5 }, { t: 12, x: 1.2, y: 0.5 }, { t: 12, x: NaN, y: 0.5 }, null]) assert.throws(() => validateAnchors([bad], clip), /inside the picture/);
 });
 
+test('copies left behind by a crash are removed, but not those of a running AMP22', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'amp22-sweep-test-'));
+  try {
+    const { pid } = spawnSync(process.execPath, ['-e', '0']);
+    const names = [`amp22-previews-${pid}-gone`, `amp22-previews-${process.pid}-here`, 'amp22-previews-old', 'something-else'];
+    for (const name of names) fs.mkdirSync(path.join(temp, name));
+    fs.writeFileSync(path.join(temp, names[0], 'copy.mp4'), 'film');
+    fs.utimesSync(path.join(temp, 'amp22-previews-old'), 1e9, 1e9);
+    await ClipAnalyst.sweep(temp);
+    assert.deepEqual(fs.readdirSync(temp).sort(), [names[1], names[3]].sort());
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  await ClipAnalyst.sweep(temp); // A folder that cannot be read must not keep AMP22 from opening.
+});
+
 test('the worker finds and follows people in a video file at the right times, can be stopped, and cleans up', {
   skip: process.env.A22_TEST_EXPORT !== '1', timeout: 180000,
 }, async () => {
@@ -247,6 +262,12 @@ test('the worker finds and follows people in a video file at the right times, ca
     await assert.rejects(stopped, error => error.cancelled === true);
     await assert.rejects(analyst.track({ ...long, anchors: [{ t: 1, ...where(1) }] }, { signal: controller.signal }), /abort/i);
     assert.ok((await analyst.track({ ...long, anchors: [{ t: 1, ...where(1) }] })).points.length > 20, 'and the next request works as usual');
+
+    const copies = () => fs.readdirSync(analyst.folder).length, before = copies(), unfinished = analyst.prepare(long);
+    setTimeout(() => analyst.stop(), 60);
+    await assert.rejects(unfinished, error => error.cancelled === true);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(copies(), before, 'a copy that was stopped is not left half made');
 
     await analyst.release();
     assert.deepEqual(fs.readdirSync(temp).filter(name => name.startsWith('amp22-previews')), []);

@@ -36,7 +36,7 @@
       }).join('');
       $('list').setAttribute('aria-activedescendant', `cutup-play-${current}`);
       $('list').querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
-      const seconds = Math.round(clips.reduce((sum, clip) => sum + options.length(clip), 0));
+      const seconds = Math.round(options.total());
       $('total').textContent = clips.length ? `${clips.length} · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
       $('prev').disabled = current <= 0;
       $('next').disabled = current >= clips.length - 1;
@@ -92,10 +92,12 @@
       trimming = 0;
       $('snap-all').textContent = 'Trim every play';
       if (message) progress(message);
+      options.onTrimming();
     }
     async function trimToSnap(clips) {
       const turn = trimming = performance.now(), lead = Math.max(0, Number($('lead').value) || 0), missed = [];
       if (clips.length > 1) $('snap-all').textContent = 'Stop';
+      options.onTrimming();
       for (const [index, clip] of clips.entries()) {
         progress(clips.length > 1 ? `Looking for the snap in play ${index + 1} of ${clips.length}…` : 'Looking for the snap…');
         let snap = null;
@@ -136,6 +138,7 @@
     return {
       render, move, show, guide,
       guideOpen: () => !$('guide').hidden,
+      trimming: () => trimming !== 0,
       /** Called when the editor opens. The guide explains it the first time. */
       open() { stopTrimming(); progress('Cuts the wait before the snap. Plays without a clear snap are left alone.'); guide(firstTime()); },
       close() { stopTrimming(); },

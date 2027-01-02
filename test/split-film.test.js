@@ -60,7 +60,7 @@ function renderer({ cached = true, timers = { setTimeout: () => 1, clearTimeout(
     globalThis.renderer = { S, derivePlays, openSplitFilms, selectPlay, navClip, setAnchor,
       nudge, pairKey, realign, corrections, openShare, trimmedExportClips, updateExportOptions, selectTrimPlay, queueTrimPreview, analyze, closeFilm, setVideoTime,
       setCustomPosition, savePositionPreference, saveThemePreference, currentOverlayAppearance, toggleOverlay,
-      setHighlightEditor: value => { highlightEditor = value; } };
+      setHighlightEditor: value => { highlightEditor = value; }, setCutup: value => { cutup = value; } };
   `, context);
   const r = context.renderer;
   element('share-angle').value = 'sideline';
@@ -89,6 +89,13 @@ test('background tracking does not block closing Share or clean exports, but pen
   assert.equal(r.element('share-trimming').disabled, false);
   assert.equal(r.element('share-angle').disabled, false);
   r.element('share-clean').checked = true;
+  r.updateExportOptions();
+  assert.equal(r.element('share-export').disabled, false);
+  let trimming = true;
+  r.setCutup({ trimming: () => trimming, close() {} });
+  r.updateExportOptions();
+  assert.equal(r.element('share-export').disabled, true, 'an export would use the trims of only some plays');
+  trimming = false;
   r.updateExportOptions();
   assert.equal(r.element('share-export').disabled, false);
   r.toggleOverlay('share', false);

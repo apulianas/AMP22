@@ -1352,10 +1352,11 @@ test('cut-up editor keys edit, play and change plays without taking keys a field
   assert.deepEqual([press(slider, 'ArrowDown'), press(slider, 'ArrowRight')], [['play 1'], []], 'a slider keeps left and right, but plays always change');
   assert.deepEqual(press({ ...slider, id: 'highlight-time' }, 'ArrowRight'), ['frame 1']);
   assert.deepEqual([press(number), press(number, 't')], [['toggle'], ['pick']], 'a number field does not swallow shortcuts');
+  assert.deepEqual(press({ tagName: 'INPUT', type: 'color' }, 't'), ['pick'], 'nor does a color');
   prevented = 0;
   for (const [target, key] of [[number, '5'], [number, 'e'], [number, '.'], [number, 'ArrowUp'], [number, 'Backspace'],
     [{ tagName: 'INPUT', type: 'text' }, 't'], [{ tagName: 'TEXTAREA' }, ' '], [{ tagName: 'SELECT' }, 'ArrowDown'], [{ isContentEditable: true }, 't'],
-    [{ tagName: 'INPUT', type: 'checkbox' }, ' ']]) {
+    [{ tagName: 'INPUT', type: 'checkbox' }, ' '], [{ tagName: 'INPUT', type: 'color' }, ' ']]) {
     assert.deepEqual(press(target, key), [], `${target.type || target.tagName} keeps ${key}`);
   }
   assert.equal(prevented, 0);
@@ -1404,10 +1405,11 @@ test('trims and rewinds survive closing and reopening the editor, but not differ
   vm.runInContext(`
     pause = toggleOverlay = renderThemeOptions = renderPositionOptions = updatePositionControls = selectTrimPlay =
       updateExportOptions = updateThemeControls = updateReportOptions = () => {};
-    globalThis.cut = { openShare, leaveShare, editedClip, clipSeconds };
+    globalThis.cut = { openShare, leaveShare, editedClip, clipSeconds, videoSeconds };
   `, r.context);
   r.S.settings = { ...settings.DEFAULT_SETTINGS, exportTrim: 0.5 };
   r.S.sel = { team: 'BAL', gameId: 'game' };
+  el('share-angle').value = 'sideline';
   r.S.film = { path: '/film.mp4', size: 1, mtimeMs: 2, info: { fps: 30 } };
   r.S.pairs = Array.from({ length: 5 }, (_, i) => ({ sideline: { start: i * 20, end: i * 20 + 9 }, endzone: { start: i * 20 + 10, end: i * 20 + 19 } }));
   r.S.selected = new Set([1, 2, 3]);
@@ -1427,9 +1429,22 @@ test('trims and rewinds survive closing and reopening the editor, but not differ
   assert.deepEqual([editedClip().trim, editedClip().trimEnd, editedClip().trimEdited, editedClip().rewinds.length], [2, 1, true, 1]);
   assert.equal(r.S.exportDraft.clips[0].trim, 0.5);
   leaveShare();
+  r.S.settings.exportTrim = 1;
+  openShare('customize');
+  assert.deepEqual(Array.from(r.S.exportDraft.clips, clip => clip.trim), [1, 2, 1], 'a new default applies to every play that was not changed');
+  el('share-angle').value = 'sideline';
+  const once = r.context.cut.videoSeconds();
+  el('share-angle').value = 'sideline-first';
+  assert.equal(r.context.cut.videoSeconds(), once * 2, 'every play is in the video twice');
+  const newer = { sideline: { points: [1, 2, 3] } };
+  r.context.newer = newer;
+  vm.runInContext("highlightEditor = { edited: () => newer, close() {}, select() {}, pause() {} };", r.context);
+  openShare('quick');
+  assert.equal(editedClip().highlights, newer, 'players changed since the last save are not read from it');
+  leaveShare();
   r.S.film.size = 999;
   openShare('customize');
-  assert.equal(editedClip().trim, 0.5);
+  assert.deepEqual([editedClip().trim, editedClip().rewinds.length], [1, 0]);
 });
 
 test('film setup occupies the empty viewer and becomes an optional panel after analysis', () => {

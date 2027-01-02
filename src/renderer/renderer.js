@@ -2331,11 +2331,24 @@ function clipSeconds(clip) {
   return rewinds.length ? A22.rewind.outputSeconds(rewinds, clip.fps, Math.round(kept * clip.fps)) : kept;
 }
 
-/** Keeps trims and rewinds until the app quits, so closing the editor does not lose work. */
+/** Seconds the exported video lasts. The grouped layouts show every play twice, once from each camera. */
+function videoSeconds() {
+  const once = (S.exportDraft?.clips || []).reduce((sum, clip) => sum + clipSeconds(clip), 0);
+  return $('share-angle').value.endsWith('-first') ? once * 2 : once;
+}
+
+/** Keeps changed trims and rewinds until the app quits, so closing the editor does not lose work. */
 function keepCutupEdits() {
-  for (const { highlightKey, trim, trimEnd, trimEdited, rewinds, snapFound } of S.exportDraft?.clips || []) {
-    if (Number.isFinite(trim) && Number.isFinite(trimEnd)) cutupEdits.set(highlightKey, { trim, trimEnd, trimEdited, rewinds, snapFound });
+  for (const { highlightKey, defaultTrim, trim, trimEnd, trimEdited, rewinds, snapFound } of S.exportDraft?.clips || []) {
+    const changed = Number.isFinite(trim) && Number.isFinite(trimEnd) && (trim !== defaultTrim || trimEnd > 0);
+    cutupEdits.set(highlightKey, { rewinds, snapFound, ...(changed ? { trim, trimEnd, trimEdited } : {}) });
   }
+}
+
+/** Opens the clip-export dialog, or switches how it is shown if it is already open. */
+function showShare(mode) {
+  if ($('share').hidden) openShare(mode);
+  else if (mode && !S.exporting) setExportMode(mode);
 }
 
 function openShare(wanted) {
@@ -2395,11 +2408,11 @@ function openShare(wanted) {
       return {
         ...range,
         file: film.path, url: film.url, info: film.info, fps: film.info.fps || 59.94,
-        play: S.plays[i], playNumber: i + 1, trim: S.settings.exportTrim, trimEnd: 0, highlightKey, gameId: S.sel.gameId,
+        play: S.plays[i], playNumber: i + 1, trim: S.settings.exportTrim, trimEnd: 0, defaultTrim: S.settings.exportTrim, highlightKey, gameId: S.sel.gameId,
         snapMark: S.gameData.snapMarks?.[highlightKey] || null,
-        highlights: structuredClone(S.gameData.playerHighlights?.[highlightKey] || {}),
+        highlights: highlightEditor?.edited?.(highlightKey) || structuredClone(S.gameData.playerHighlights?.[highlightKey] || {}),
         rewinds: [],
-        ...(kept && kept.trim + kept.trimEnd < range.len ? kept : {}),
+        ...(kept && (kept.trim ?? 0) + (kept.trimEnd ?? 0) < range.len ? kept : {}),
       };
     });
     const matchup = S.game ? matchupLabel(S.game) : 'AMP22';
@@ -2442,7 +2455,7 @@ function setExportMode(mode, persist = true) {
 function renderShareSummary() {
   const clips = S.exportDraft?.clips || [];
   if (!clips.length) { $('share-summary').textContent = ''; return; }
-  const seconds = Math.round(clips.reduce((sum, clip) => sum + clipSeconds(clip), 0));
+  const seconds = Math.round(videoSeconds());
   const trimmed = clips.filter((clip) => clip.trim > 0 || clip.trimEnd > 0).length;
   $('share-summary').textContent = `${clips.length} play${clips.length === 1 ? '' : 's'} in game order, ${fmtTime(seconds).replace(/\.\d+$/, '')} in one video.${trimmed ? ` ${trimmed} trimmed.` : ''}`;
 }
@@ -2480,7 +2493,7 @@ function applyExportPreset(preset, persist = true) {
 }
 
 function trimmedExportClips() {
-  return S.exportDraft.clips.map(({ trim, trimEnd, trimEdited, durationRecorded, snapMark, snapFound, snapTrimRecorded, rewinds, ...clip }, i) => {
+  return S.exportDraft.clips.map(({ trim, trimEnd, defaultTrim, trimEdited, durationRecorded, snapMark, snapFound, snapTrimRecorded, rewinds, ...clip }, i) => {
     try {
       const range = A22.clipExport.trimRange(clip, trim, trimEnd);
       const resolved = A22.rewind.resolve(rewinds, trim, trimEnd ?? 0, clip.len, clip.fps);
@@ -2500,9 +2513,10 @@ function updateExportOptions() {
     if (!$('share-clean').checked && (!Number.isFinite(seconds) || seconds < 0)) throw new Error('Overlay duration must be zero or more seconds.');
     $('share-status').textContent = '';
     $('share-status').classList.remove('error');
-    const tracking = !!highlightEditor?.busy() && !$('share-clean').checked;
-    if (tracking) $('share-status').textContent = 'Export is ready once the player has been followed.';
-    $('share-export').disabled = S.exporting || positionSaving || snapSaving || tracking;
+    const tracking = !!highlightEditor?.busy() && !$('share-clean').checked, trimming = !!cutup?.trimming();
+    if (trimming) $('share-status').textContent = 'Export is ready once every play has been trimmed.';
+    else if (tracking) $('share-status').textContent = 'Export is ready once the player has been followed.';
+    $('share-export').disabled = S.exporting || positionSaving || snapSaving || tracking || trimming;
   } catch (e) {
     $('share-status').textContent = e.message;
     $('share-status').classList.add('error');
@@ -2903,7 +2917,7 @@ function updateReportOptions() {
 }
 
 async function exportSelection() {
-  if (!S.exportDraft || S.exporting || positionSaving || snapSaving || highlightEditor?.busy() && !$('share-clean').checked) return;
+  if (!S.exportDraft || S.exporting || positionSaving || snapSaving || cutup?.trimming() || highlightEditor?.busy() && !$('share-clean').checked) return;
   highlightEditor?.pause();
   S.exporting = true;
   highlightEditor?.refresh();
@@ -3540,7 +3554,7 @@ function readSettingsForm() {
 function isTextTarget(t) {
   if (!t) return false;
   if (t.tagName === 'TEXTAREA' || t.isContentEditable || t.tagName === 'SELECT') return true;
-  return t.tagName === 'INPUT' && !['checkbox', 'range', 'button'].includes(t.type);
+  return t.tagName === 'INPUT' && !['checkbox', 'range', 'button', 'color'].includes(t.type);
 }
 
 const cutupActions = {
@@ -3576,7 +3590,7 @@ function handleCutupKey(e) {
   // The crosshair, tabs and sliders use some arrow keys themselves. Up and down leave a slider alone.
   if (target.id === 'highlight-canvas' && highlightEditor?.picking() && (/^Arrow/.test(e.key) || e.key === 'Enter')) return;
   if (/^Arrow(Left|Right)$/.test(e.key) && (target.role === 'tab' || target.type === 'range' && target.id !== 'highlight-time')) return;
-  if (target.type === 'checkbox' && e.key === ' ') return;
+  if (['checkbox', 'color'].includes(target.type) && e.key === ' ') return;
   if (e.key === 'Enter') {
     if (target.tagName !== 'BUTTON' && highlightEditor?.reviewing()) { e.preventDefault(); highlightEditor.confirmCheck(); }
     return;
@@ -3822,6 +3836,8 @@ function wire() {
     select: selectTrimPlay,
     label: ({ play }) => ({ when: P.clockLabel(play), down: P.downDistance(play), title: P.overlaySummary(play) }),
     length: clipSeconds,
+    total: videoSeconds,
+    onTrimming: updateExportOptions,
     followed: clip => highlightEditor.followed(clip),
     keyFor: shortcutKey,
     locked: () => S.exporting,
@@ -4085,8 +4101,8 @@ function wire() {
     const button = event.target.closest('[data-clear-filter]');
     if (button) clearOneFilter(button.dataset.clearFilter, button.dataset.filterValue);
   });
-  $('btn-share').addEventListener('click', () => openShare());
-  $('btn-cutup').addEventListener('click', () => openShare('customize'));
+  $('btn-share').addEventListener('click', () => showShare());
+  $('btn-cutup').addEventListener('click', () => showShare('customize'));
   $('btn-export-data').addEventListener('click', () => {
     $('data-export-status').textContent = '';
     toggleOverlay('analysis-export', true);
@@ -4186,6 +4202,7 @@ function wire() {
     try { localStorage.setItem('amp22.export.angle', mode); }
     catch (error) { setStatus(`Export angle preference could not be saved: ${error.message}`, true); }
     queueTrimPreview();
+    renderCutup();
   });
   $('export-quick-mode').addEventListener('click', () => setExportMode('quick'));
   $('export-customize-mode').addEventListener('click', () => setExportMode('customize'));
@@ -4233,7 +4250,7 @@ function wire() {
   }
   $('share').addEventListener('change', ({ target }) => {
     // After a menu, switch or slider is used with the mouse, arrow keys and Space go back to the film.
-    if (target.matches('select, [type=checkbox], [type=range]') && !target.matches(':focus-visible')) target.blur();
+    if (target.matches('select, [type=checkbox], [type=range], [type=color]') && !target.matches(':focus-visible')) target.blur();
   });
   $('highlight-turn-on').addEventListener('click', () => {
     $('share-clean').checked = false;

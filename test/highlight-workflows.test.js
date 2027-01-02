@@ -23,7 +23,7 @@ function element(extra = {}) {
     addEventListener(name, fn) { (listeners[name] ||= []).push(fn); },
     fire(name, event = {}) { return Promise.all((listeners[name] || []).map(fn => fn({ target: this, preventDefault() {}, stopPropagation() {}, ...event }))); },
     replaceChildren(...children) { this.children = children; }, add(child) { this.children.push(child); },
-    focus() {}, blur() {}, contains: () => false, querySelectorAll: () => [],
+    focus() {}, blur() { this.fire('change'); }, contains: () => false, querySelectorAll: () => [],
     getBoundingClientRect: () => ({ left: 0, top: 0, width: made.width, height: made.height }),
     getContext: () => new Proxy({}, { get: () => () => {}, set: () => true }),
     toDataURL: () => 'data:image/png;base64,AAAA',
@@ -45,8 +45,8 @@ function film() {
 
 function editor({ mode = 'sideline', deferred = false, quick = false, someone = true, snap = null } = {}) {
   const elements = new Map(), frames = new Map(), timers = new Map(), clock = { now: 0 };
-  const log = { requests: [], writes: [], defaults: [], cancelled: 0, pending: [], trims: [], rewinds: [], snaps: [], shown: [], ended: 0, located: [], searched: 0, released: 0 };
-  const state = { mode, clean: false, exporting: false, failWrites: false, failSnaps: false, closed: false, someone, snap };
+  const log = { requests: [], writes: [], defaults: [], cancelled: 0, pending: [], trims: [], rewinds: [], snaps: [], shown: [], ended: 0, located: [], searched: 0, released: 0, prepared: [] };
+  const state = { mode, next: null, preparing: null, repeat: false, clean: false, exporting: false, failWrites: false, failSnaps: false, closed: false, someone, snap };
   let ids = 0, progress;
   const cameras = ['sideline', 'endzone'].map(angle => element({ dataset: { angle } }));
   const get = (id) => {
@@ -63,8 +63,12 @@ function editor({ mode = 'sideline', deferred = false, quick = false, someone = 
       onTrackingProgress: (callback) => { progress = callback; },
       cancelTracking: async () => { log.cancelled++; },
       stopPreparingClips() {}, releaseClips() { log.released++; }, getHeadshots: async () => [],
-      prepareClip: async request => quick ? { url: `quick:${request.angle}:${request.start}`, offset: 0.01 } : null,
-      findSnap: async () => { log.searched++; return state.snap; },
+      prepareClip: async (request, ahead) => {
+        log.prepared.push([request.angle, request.start, ahead]);
+        await state.preparing;
+        return quick ? { url: `quick:${request.angle}:${request.start}`, offset: 0.01 } : undefined;
+      },
+      findSnap: async () => { log.searched++; if (state.snap instanceof Error) throw state.snap; return state.snap; },
       locatePlayer: async (request, time, point) => { log.located.push({ request, time, point }); return state.someone ? { x: point.x, y: point.y - 0.01, height: 0.11 } : null; },
       trackPlayer: async (request) => {
         log.requests.push(plain(request));
@@ -80,7 +84,8 @@ function editor({ mode = 'sideline', deferred = false, quick = false, someone = 
   const instance = context.A22.createHighlightEditor({
     defaults: () => tracking.DEFAULTS, appearance: () => ({ accent: '#aabbcc', background: '#112233', text: '#ffffff', outline: '#000000', opacity: 0.9 }),
     mode: () => state.mode, jump: () => 10, keyFor: id => id, isClean: () => state.clean || state.exporting, isExporting: () => state.exporting, isClosed: () => state.closed,
-    players: () => [{ id: '00-1', name: 'Marlon Humphrey', number: 44, team: 'BAL' }], onBusy() {}, onEnd: () => { log.ended++; },
+    players: () => [{ id: '00-1', name: 'Marlon Humphrey', number: 44, team: 'BAL' }], onBusy() {}, next: () => state.next,
+    onEnd: () => { log.ended++; if (state.repeat) { instance.restart(); instance.play(); } },
     save: async (clip, value) => { if (state.failWrites) throw new Error('disk full'); log.writes.push({ clip, value }); },
     saveDefaults: async value => log.defaults.push(value), preparePhoto: value => value,
     renderPreview({ canvas, clip, camera, pictures, time }) {
@@ -106,6 +111,7 @@ function editor({ mode = 'sideline', deferred = false, quick = false, someone = 
     film: el('film-sideline'), other: el('film-endzone'),
     progress: value => progress(value),
     settle: () => new Promise(resolve => setImmediate(resolve)),
+    context, waitingFrames: () => frames.size,
     /** Lets every seek finish, including those that start when an earlier one does. */
     arrive() { while (videos.some(video => video.seeking)) videos.forEach(video => video.arrive()); },
     paint() { const due = [...frames.values()]; frames.clear(); due.forEach(callback => callback()); },
@@ -395,6 +401,16 @@ test('the snap is looked for once per play in the background, and only says none
   r.select(other);
   await r.pass(300);
   assert.match(r.el('play-snap-status').textContent, /No clear snap/);
+  for (const [answer, says] of [[undefined, /Looking for the snap/], [new Error('unreadable'), /could not be searched/]]) {
+    const third = { ...r.clip, highlightKey: String(says), snapFound: undefined };
+    r.state.snap = answer;
+    r.select(third);
+    await r.pass(300);
+    assert.match(r.el('play-snap-status').textContent, says);
+    assert.equal(third.snapFound, undefined, 'a search that was stopped or failed is not remembered as no snap');
+    r.state.snap = 2;
+    assert.equal(await r.instance.findSnap(third, true), 2);
+  }
 });
 
 /* Picking and following */
@@ -549,6 +565,112 @@ test('a followed player is saved to the play they belong to after moving on or c
   r.state.closed = true;
   await r.instance.close();
   assert.equal(r.log.released, 1);
+});
+
+test('players picked in both cameras and in the next play are all followed, one after another', async () => {
+  const r = editor({ mode: 'both', deferred: true });
+  r.select();
+  r.pick(480, 270);
+  await r.settle();
+  r.instance.pick();
+  const second = r.el('canvas').fire('click', { clientX: 480, clientY: 810 });
+  await r.settle();
+  assert.match(r.el('progress-label').textContent, /Waiting for the other player/);
+  const other = { ...r.clip, highlightKey: 'play-2', highlights: {} };
+  r.select(other);
+  const third = r.pick(480, 270);
+  await r.settle();
+  assert.deepEqual([r.log.requests.length, r.log.cancelled], [1, 0], 'a pick for someone else does not stop the one before');
+  for (let i = 0; i < 3; i++) { r.log.pending[i].resolve(followed(r.log.requests[i])); await r.settle(); await r.settle(); }
+  await Promise.all([second, third]);
+  assert.deepEqual([r.clip.highlights.sideline, r.clip.highlights.endzone, other.highlights.endzone || other.highlights.sideline].map(value => value.points.length), [50, 50, 50]);
+  assert.equal(r.instance.busy(), false);
+});
+
+test('following that is interrupted puts back what was there and says so', async () => {
+  const r = editor({ deferred: true });
+  r.select();
+  const first = r.pick(480, 270);
+  await r.settle();
+  r.log.pending[0].resolve(followed(r.log.requests[0], { checks: [{ t: 12, lost: false }] }));
+  await first;
+  const before = plain(r.clip.highlights.sideline);
+  r.go(3);
+  const second = r.pick(600, 270);
+  await r.settle();
+  r.log.pending[1].resolve(undefined);
+  await second;
+  assert.deepEqual(plain(r.clip.highlights.sideline), before);
+  assert.match(r.el('status').textContent, /not followed: it was interrupted/);
+});
+
+test('a play opened again continues with newer work than what was last saved', async () => {
+  const r = editor({ deferred: true });
+  r.select();
+  const task = r.pick(480, 270);
+  await r.settle();
+  const stale = plain(r.clip.highlights);
+  r.state.closed = true;
+  const closing = r.instance.close();
+  assert.equal(r.instance.edited('play-1'), r.clip.highlights, 'which Quick export uses too');
+  r.log.pending[0].resolve(followed(r.log.requests[0]));
+  await task;
+  await closing;
+  r.state.closed = false;
+  const reopened = { ...r.clip, highlights: stale };
+  r.select(reopened);
+  r.el('radius').value = 5;
+  r.el('radius').fire('change');
+  await r.settle();
+  assert.equal(r.log.writes.at(-1).value.sideline.points.length, 50, 'a later change does not bring the old track back');
+});
+
+test('closing the editor stops preparing plays and lets go of the quick copies', async () => {
+  const r = editor({ quick: true });
+  let finish;
+  r.state.next = { ...r.clip, aStart: 100, bStart: 200, highlightKey: 'play-2' };
+  r.select();
+  await r.pass(300);
+  assert.deepEqual(r.log.prepared, [['sideline', 10, false], ['endzone', 30, false], ['sideline', 100, true], ['endzone', 200, true]], 'the play on screen comes first');
+  assert.equal(r.el('quick-sideline').src, 'quick:sideline:10');
+  r.state.preparing = new Promise((resolve) => { finish = resolve; });
+  r.log.prepared.length = 0;
+  r.select({ ...r.clip, aStart: 300, bStart: 400, highlightKey: 'play-3' });
+  await r.pass(300);
+  r.state.closed = true;
+  await r.instance.close();
+  assert.equal(r.log.released, 1);
+  finish();
+  await r.settle();
+  await r.settle();
+  assert.deepEqual(r.log.prepared, [['sideline', 300, false]], 'which would start the work all over again');
+  assert.deepEqual([r.el('quick-sideline').src, r.el('quick-endzone').src], ['', '']);
+});
+
+test('repeating a play keeps one redraw going, not one more each time', async () => {
+  const r = editor();
+  r.clip.len = 0.5;
+  r.state.repeat = true;
+  r.select();
+  r.instance.play();
+  await r.settle();
+  for (let i = 0; i < 40; i++) { r.arrive(); await r.pass(100); }
+  assert.ok(r.log.ended > 4);
+  assert.equal(r.waitingFrames(), 1);
+});
+
+test('a name being typed when the next play comes up is saved with its own play', async () => {
+  const r = editor();
+  r.select();
+  await r.pick(480, 270);
+  r.el('controls').contains = target => target === r.el('name');
+  r.context.document.activeElement = r.el('name');
+  r.el('name').value = 'Derrick Henry';
+  const next = { ...r.clip, highlightKey: 'play-2', highlights: {} };
+  r.select(next);
+  await r.settle();
+  assert.equal(r.clip.highlights.sideline.name, 'Derrick Henry');
+  assert.deepEqual(next.highlights, {});
 });
 
 test('failures say what went wrong, put things back, and block exporting what was not saved', async () => {
@@ -736,7 +858,7 @@ function workspace({ snaps = [], seen = true } = {}) {
     return elements.get(id);
   };
   const clips = snaps.map((snap, i) => ({ number: i + 1, snap, len: 10, trim: 0, trimEnd: 0, highlights: {}, rewinds: [] }));
-  const r = { el: id => el('cutup-' + id), clips, current: 0, findSnap: async clip => clip.snap };
+  const r = { el: id => el('cutup-' + id), clips, current: 0, changes: [], findSnap: async clip => clip.snap };
   const context = vm.createContext({
     A22: {}, performance, document: { getElementById: el },
     localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
@@ -745,6 +867,7 @@ function workspace({ snaps = [], seen = true } = {}) {
   r.instance = context.A22.createCutupWorkspace({
     escape: text => String(text).replaceAll('<', '&lt;'), clips: () => clips, current: () => r.current, select: (index) => { r.current = index; r.instance.render(); },
     label: clip => ({ when: `Q1 0${clip.number}:00`, down: '1st & 10', title: '<b>Run</b>' }), length: clip => clip.len - clip.trim - clip.trimEnd,
+    total: () => clips.reduce((sum, clip) => sum + clip.len - clip.trim - clip.trimEnd, 0), onTrimming: () => r.changes.push(r.instance.trimming()),
     followed: clip => clip.followed || { names: null, checks: 0 }, keyFor: id => id, locked: () => false, untrim() {},
     findSnap: clip => r.findSnap(clip),
     trimStart: (clip, time) => { if (time > clip.len - 1) return false; clip.trim = Math.max(0, time); return true; },
@@ -776,6 +899,7 @@ test('trimming every play to the snap reports the ones without a clear snap, and
   assert.deepEqual(r.clips.map(clip => clip.trim), [2, 0, 0, 7.5]);
   assert.match(r.el('snap-progress').textContent, /Trimmed 3 of 4 plays\. No clear snap in play 2\./);
   assert.equal(r.el('snap-all').textContent, 'Trim every play');
+  assert.deepEqual(r.changes, [true, false], 'exporting waits meanwhile');
   const waiting = [];
   for (const clip of r.clips) clip.trim = 0;
   r.findSnap = () => new Promise(resolve => waiting.push(resolve));

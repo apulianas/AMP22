@@ -49,12 +49,18 @@
 
   A22.createHighlightEditor = function (options) {
     const canvas = $('canvas');
-    let clip = null, angle = 'sideline', busy = false, viewports = null;
-    let job = null, running = null, analysisQueue = Promise.resolve();
+    let clip = null, angle = 'sideline', viewports = null;
+    // Players being followed or waiting their turn: one request each, as { clip, angle, value, progress }.
+    const jobs = new Map();
+    let running = null, analysisQueue = Promise.resolve();
     let saving = Promise.resolve(), snapSaving = false, preparing = null, confirming = false;
     let reviewing = null, hinted = '', fading = null;
     let preparations = 0, photoRevision = 0, themeChoices = [], themeSaving = false, playerChoices = [];
     const saveErrors = new Map(), saveKey = value => value.highlightKey || value;
+    // What is on the plays edited since launch. Opening a play again continues with the same object, so that work
+    // still going on, or not saved yet, is never replaced by an older copy.
+    const edited = new Map();
+    const unsearched = new WeakSet(); // Plays whose film could not be searched for the snap.
     const photos = new Map(), graphics = new WeakMap(), undo = new WeakMap();
     const faces = new WeakMap(); // Players up close when they were picked, to compare with later frames.
 
@@ -71,7 +77,7 @@
     const start = () => base() + clip.trim, end = () => base() + clip.len - (clip.trimEnd ?? 0);
     const time = () => base() + player.position;
     const retained = () => !!clip && player.position >= clip.trim - 1e-6 && player.position < clip.len - (clip.trimEnd ?? 0);
-    const following = () => !!job && job.value === track();
+    const following = () => jobs.has(track());
     /** Places to check in one camera, leaving out film that is trimmed away. */
     function checks(camera = angle, of = clip) {
       const from = base(camera, of) + of.trim, to = base(camera, of) + of.len - (of.trimEnd ?? 0);
@@ -118,13 +124,13 @@
       say('One moment, this frame is still loading.', true);
       return false;
     }
-    function setBusy(value) {
-      busy = value;
-      $('progress-panel').hidden = !following();
-      options.onBusy(value);
+    function syncJobs() {
+      showProgress();
+      options.onBusy(jobs.size > 0);
     }
     function persist(current = clip) {
       const value = structuredClone(current.highlights);
+      edited.set(saveKey(current), current.highlights);
       saving = saving.then(() => options.save(current, value)).then(() => {
         saveErrors.delete(saveKey(current));
       }).catch(error => { saveErrors.set(saveKey(current), error); say(`This player could not be saved: ${error.message}`, true); });
@@ -168,7 +174,8 @@
       catch { /* Follow them anyway; that reports what is wrong with the film. */ }
       finally { confirming = false; }
       if (clip !== current || player.position !== position) return;
-      if (!who) { say('No one is there. Click on a player’s chest.', true); return; }
+      if (who === null) { say('No one is there. Click on a player’s chest.', true); return; }
+      who ??= point; // The question was abandoned before it was answered.
       if (camera !== angle) setCamera(camera);
       const value = ensureTrack(), t = time(), anchors = T.anchorsOf(value).filter(anchor => Math.abs(anchor.t - t) > 0.2);
       if (anchors.length >= T.MAX_ANCHORS) { say('This player has been picked many times already. Undo some picks first.', true); return; }
@@ -185,41 +192,43 @@
       persist();
       return follow(current, angle);
     }
+    /** Follows a player from all their picks. Others already being followed are finished first; an older request for this one is not. */
     function follow(current, camera) {
-      const value = current.highlights[camera], next = job = { clip: current, angle: camera, value };
-      setBusy(true);
-      showProgress(0);
+      const value = current.highlights[camera], next = { clip: current, angle: camera, value, progress: 0 };
+      const wanted = () => jobs.get(value) === next, shown = () => clip === current && angle === camera;
+      const stopped = running?.value === value ? cancelRunning() : null;
+      jobs.set(value, next);
+      syncJobs();
       syncControls();
       draw();
       say('');
-      const cancellation = cancelRunning();
-      // Wait for the old request to release its slot; skip picks that were replaced meanwhile.
       analysisQueue = analysisQueue.then(async () => {
-        await cancellation;
-        if (job !== next) return;
+        await stopped;
+        if (!wanted()) return;
         running = next;
+        showProgress();
         try {
           const film = request(current, camera, value.anchors[0].t - base(camera, current));
           const anchors = value.anchors.filter(anchor => anchor.t >= film.start - 0.05 && anchor.t <= film.start + film.len);
           const result = await window.api.trackPlayer({ ...film, anchors });
-          if (!result || job !== next || current.highlights?.[camera] !== value) return;
+          if (!wanted()) return;
+          if (!result) throw new Error('it was interrupted. Try again.');
           value.points = result.points;
           value.checks = result.checks;
           await persist(current);
-          if (job !== next) return;
+          if (!wanted()) return;
           if (saveErrors.has(saveKey(current))) throw new Error(`they could not be saved (${saveErrors.get(saveKey(current)).message})`);
-          if (clip === current && angle === camera) {
+          if (shown()) {
             say(result.points.length < 3 ? 'They could not be followed from here. Try a frame where they stand clear of others.'
               : checks().length ? '' : 'Followed through the play. Play it once to be sure.', result.points.length < 3);
           }
         } catch (error) {
-          if (job === next) {
-            restore(value, current, camera);
-            say(`The player was not followed: ${error.message}`, true);
-          }
+          if (!wanted()) return;
+          restore(value, current, camera);
+          say(`${shown() ? 'The player' : 'A player you picked earlier'} was not followed: ${error.message}`, true);
         } finally {
           running = null;
-          if (job === next) { job = null; setBusy(false); syncControls(); draw(); }
+          if (wanted()) { jobs.delete(value); syncJobs(); syncControls(); draw(); }
         }
       });
       return analysisQueue;
@@ -241,16 +250,22 @@
       try { await window.api.cancelTracking(); }
       catch (error) { say(`Could not stop following: ${error.message}`, true); }
     }
+    /** Gives up on the player being followed in this camera. */
+    function abandon() {
+      const job = jobs.get(track());
+      if (!job) return null;
+      jobs.delete(job.value);
+      syncJobs();
+      if (running === job) cancelRunning();
+      return job;
+    }
     function cancelTracking() {
+      const job = abandon();
       if (!job) return;
-      const { value, clip: current, angle: camera } = job;
-      job = null;
-      setBusy(false);
-      restore(value, current, camera);
+      restore(job.value, job.clip, job.angle);
       say('Cancelled. Nothing was changed.');
       syncControls();
       draw();
-      return cancelRunning();
     }
     function undoPick() {
       if (following()) return cancelTracking();
@@ -263,7 +278,7 @@
     }
     function removeTrack() {
       if (!track()) return;
-      if (following()) { job = null; setBusy(false); cancelRunning(); }
+      abandon();
       delete clip.highlights[angle];
       reviewing = null;
       persist();
@@ -271,10 +286,12 @@
       syncControls();
       draw();
     }
-    function showProgress(fraction) {
-      const progress = Math.max(0, Math.min(1, fraction));
-      $('progress').value = progress;
-      $('progress-label').textContent = `Following the player… ${Math.round(progress * 100)}%`;
+    function showProgress() {
+      const job = jobs.get(track());
+      $('progress-panel').hidden = !job;
+      if (!job) return;
+      $('progress').value = job.progress;
+      $('progress-label').textContent = running && running !== job ? 'Waiting for the other player…' : `Following the player… ${Math.round(job.progress * 100)}%`;
     }
 
     /* Checking */
@@ -342,7 +359,7 @@
       $('controls').disabled = locked || options.isClean();
       $('off').hidden = locked || !options.isClean();
       for (const id of ['pick', 'mark-play-snap', 'add-rewind']) $(id).disabled = locked;
-      $('progress-panel').hidden = !following();
+      showProgress();
       $('start').hidden = !!value;
       $('result').hidden = !value || following();
       $('mode').value = shown.mode;
@@ -434,6 +451,7 @@
       $('clear-play-snap').disabled = locked || !value?.confirmed;
       $('go-play-snap').disabled = !value || !!options.isExporting?.();
       $('play-snap-status').textContent = value ? T.snapLabel(value)
+        : unsearched.has(clip) ? 'This film could not be searched for the snap. Go to it and press Snap.'
         : clip && clip.snapFound === undefined && clip.len <= T.MAX_SECONDS ? 'Looking for the snap…' : 'No clear snap was seen. Go to it and press Snap.';
       if (!value) return;
       $('snap-marker').style.setProperty('--snap-position', value.time / clip.len);
@@ -576,33 +594,34 @@
 
     function prepare(current) {
       clearTimeout(preparing);
-      preparations++;
+      const turn = ++preparations, stale = () => turn !== preparations;
       window.api.stopPreparingClips?.();
       // Passing quickly over several plays should not start work on each of them.
       preparing = setTimeout(async () => {
-        const ready = async (of, camera) => {
-          if (of.len > T.MAX_SECONDS) return;
-          const quick = await window.api.prepareClip(request(of, camera));
-          if (quick && clip === current && of === current) player.useQuick(camera, quick);
+        /** Both cameras of a play, the one on screen first, then its snap. False once another play is wanted instead. */
+        const ready = async (of, ahead) => {
+          for (const camera of of.len > T.MAX_SECONDS ? [] : [angle, other()]) {
+            const quick = await window.api.prepareClip(request(of, camera), ahead);
+            if (stale()) return false;
+            if (quick && of === clip) player.useQuick(camera, quick);
+          }
+          await findSnap(of);
+          return !stale();
         };
         try {
-          for (const camera of [angle, other()]) { await ready(current, camera); if (clip !== current) return; }
-          await findSnap(current);
           const next = options.next?.(current);
-          if (next && clip === current) { for (const camera of [angle, other()]) await ready(next, camera); await findSnap(next); }
+          if (await ready(current, false) && next) await ready(next, true);
         } catch {
           // The film itself still plays; only the head start is missing.
-          if (current.snapFound === undefined) { current.snapFound = null; syncSnap(); }
+          if (!stale() && current.snapFound === undefined) { unsearched.add(current); syncSnap(); }
         }
       }, 250);
     }
     /** Looks for the snap in the film once per play, unless it is already marked. */
     async function findSnap(of, wanted = false) {
       if (of.snapFound === undefined && of.len <= T.MAX_SECONDS) {
-        const turn = preparations;
         const found = await window.api.findSnap(['sideline', 'endzone'].map(camera => request(of, camera)), wanted);
-        // Moving to another play stops the search without an answer.
-        if (!wanted && turn !== preparations) return null;
+        if (found === undefined) return null; // It was stopped before there was an answer.
         of.snapFound = found;
         if (of === clip) syncSnap();
       }
@@ -631,14 +650,17 @@
     }
     function select(next, keepPlace = false) {
       const same = !!next && next === clip, at = same && keepPlace ? player.position : next?.trim || 0;
+      // A field being typed in belongs to the play it was opened for, so it has to finish before that changes.
+      const typing = document.activeElement;
+      if (!same && typing && $('controls').contains(typing)) typing.blur();
       picker.stop();
       reviewing = null;
-      if (next && job && saveKey(next) === saveKey(job.clip)) next.highlights = job.clip.highlights;
+      if (next && edited.has(saveKey(next))) next.highlights = edited.get(saveKey(next));
       if (!same) { canvas.hidden = true; viewports = null; say(''); }
       clip = next;
       photoRevision++;
       $('editor').hidden = !clip;
-      if (!clip) { player.open(null); clearTimeout(preparing); syncTimeline(); setBusy(busy); return; }
+      if (!clip) { player.open(null); clearTimeout(preparing); preparations++; syncTimeline(); syncJobs(); return; }
       const mode = options.mode();
       if (['sideline', 'endzone'].includes(mode)) angle = mode;
       if (same) { player.view({ camera: angle, paired: mode === 'both' }); player.seek(at); }
@@ -651,7 +673,7 @@
       }
       syncTimeline();
       syncIdentity();
-      setBusy(busy);
+      syncJobs();
       syncControls();
       draw();
       loadPhoto();
@@ -679,7 +701,11 @@
       const value = clip && options.getSnap?.(clip);
       if (value) player.seek(value.time);
     });
-    window.api.onTrackingProgress(fraction => { if (job && running === job) showProgress(fraction); });
+    window.api.onTrackingProgress((fraction) => {
+      if (!running) return;
+      running.progress = Math.max(0, Math.min(1, fraction));
+      showProgress();
+    });
     for (const [id, field, read, live] of [
       ['mode', 'mode', element => element.value],
       ['radius', 'radius', element => Number(element.value) / 100, true],
@@ -792,7 +818,9 @@
       addRewind: () => rewindTimeline.add(),
       relativeTime: () => clip ? player.position : 0,
       ready: () => player.ready,
-      busy: () => busy,
+      busy: () => jobs.size > 0,
+      /** What is on a play edited since launch, which may be newer than what is saved, or undefined. */
+      edited: key => edited.get(key),
       playing: () => player.playing,
       picking: () => picker.active,
       reviewing: () => !!reviewing,
@@ -812,13 +840,17 @@
         player.pause();
         picker.stop();
         clearTimeout(preparing);
+        preparations++;
+        window.api.stopPreparingClips?.();
         const closed = clip;
         await analysisQueue;
-        if (clip === closed && options.isClosed()) window.api.releaseClips?.();
+        if (clip !== closed || !options.isClosed()) return;
+        player.unload(); // Windows cannot delete the quick copies while they are open.
+        window.api.releaseClips?.();
       },
       refresh() { syncTimeline(); syncControls(); draw(); },
       async export(clips, mode, appearance, centered) {
-        if (busy) throw new Error('Wait for the player to be followed, or cancel it, before exporting.');
+        if (jobs.size) throw new Error('Wait for the player to be followed, or cancel it, before exporting.');
         await saving;
         const failed = clips.find(value => saveErrors.has(saveKey(value)));
         if (failed) throw new Error(`Player highlights must be saved before exporting: ${saveErrors.get(saveKey(failed)).message}`);
