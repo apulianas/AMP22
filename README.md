@@ -760,7 +760,7 @@ Follow [the repository contribution instructions](AGENTS.md). User-visible PRs s
 ```sh
 npm test           # unit tests (node:test)
 npm run build:extension # shared unpacked Chrome/Edge/temporary macOS Safari extension
-A22_TEST_EXPORT=1 npm test # also encode and inspect synthetic clips, and follow players in them (macOS / Linux)
+A22_TEST_EXPORT=1 npm test # also encode and inspect synthetic clips (macOS / Linux)
 A22_TEST_TRACKING_FILM=/path/to/JagsA22.mp4 node --test test/tracking.test.js # follow a real player through a real play
 A22_TEST_WINDOWS=1 node --test test/angle-window.test.js # exercise native pop-outs (requires a desktop)
 A22_TEST_WORKFLOWS=1 node --test test/film-workflows.test.js # native split playback and CSV/text/PDF exports (requires a desktop)

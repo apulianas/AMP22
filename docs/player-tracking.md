@@ -71,4 +71,5 @@ This is assisted tracking, not a verified trajectory. Check the circle before yo
 - **Players who leave the picture** are found again only if they come back near where they would be expected.
 - **Other film** was hardly tested. Six more games were looked at by eye, without marking players by hand. All of it is NFL
   All-22 at 1080p: not college or high school film, close-ups, or handheld cameras.
-- **Windows and Intel Macs** run the same code and the same tests, but these timings were not measured there.
+- **Windows and Intel Macs** run the same code, and the automatic tests follow a drawn player through a video file on both.
+  Real film, the timings above, and the editor in the running app were only checked on the M1 Pro.

@@ -218,9 +218,8 @@ test('copies left behind by a crash are removed, but not those of a running AMP2
   await ClipAnalyst.sweep(temp); // A folder that cannot be read must not keep AMP22 from opening.
 });
 
-test('the worker finds and follows people in a video file at the right times, can be stopped, and cleans up', {
-  skip: process.env.A22_TEST_EXPORT !== '1', timeout: 180000,
-}, async () => {
+// Not behind A22_TEST_EXPORT like the other tests that encode video: CI sets that only on macOS, and this has to work on Windows.
+test('the worker finds and follows people in a video file at the right times, can be stopped, and cleans up', { timeout: 180000 }, async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'amp22-clip-test-'));
   const analyst = new ClipAnalyst({ folder: temp });
   const encode = async (name, people, count) => {
@@ -266,7 +265,7 @@ test('the worker finds and follows people in a video file at the right times, ca
     const copies = () => fs.readdirSync(analyst.folder).length, before = copies(), unfinished = analyst.prepare(long);
     setTimeout(() => analyst.stop(), 60);
     await assert.rejects(unfinished, error => error.cancelled === true);
-    await new Promise(resolve => setTimeout(resolve, 200));
+    for (let waited = 0; copies() !== before && waited < 3000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(copies(), before, 'a copy that was stopped is not left half made');
 
     await analyst.release();

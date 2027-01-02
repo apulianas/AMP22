@@ -92,7 +92,8 @@ class ClipAnalyst {
   async prepare(request, { ahead = false } = {}) {
     const clip = validateClip(request), key = crypto.createHash('sha1').update(JSON.stringify(Object.values(clip))).digest('hex');
     let preview = this.previews.get(key);
-    const discard = file => fs.rm(file, { force: true }, () => { /* Windows keeps files that are still open; `release` removes them later. */ });
+    // Retries need `recursive`, even for a file. On Windows a virus scanner often holds one that was just written.
+    const discard = file => fs.rm(file, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }, () => { /* Windows keeps files that are still open; `release` removes them later. */ });
     if (preview) {
       this.previews.delete(key);
       // The frames may have been freed since. They are soon needed again if this play is on screen now.
